@@ -2,6 +2,7 @@ import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 
+import enquiryRoutes from "./modules/enquiry/enquiry.routes.js";
 import {
   notFound,
   errorHandler,
@@ -12,10 +13,24 @@ const app = express();
 // Security headers
 app.use(helmet());
 
-// CORS configuration
+// CORS configuration (read CLIENT_URL dynamically per request because ESM imports
+// evaluate app.js before server.js executes dotenv.config())
 app.use(
   cors({
-    origin: process.env.CLIENT_URL,
+    origin(requestOrigin, callback) {
+      const allowedOrigins = (process.env.CLIENT_URL || "")
+        .split(",")
+        .map((origin) => origin.trim())
+        .filter(Boolean);
+
+      if (!requestOrigin || allowedOrigins.includes(requestOrigin)) {
+        return callback(null, true);
+      }
+
+      const corsError = new Error(`Origin ${requestOrigin} is not allowed by CORS.`);
+      corsError.statusCode = 403;
+      return callback(corsError);
+    },
     credentials: true,
   })
 );
@@ -35,8 +50,8 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// API routes will be registered here later.
-// Example: app.use("/api/enquiries", enquiryRoutes);
+// Public customer enquiry submission routes
+app.use("/api/enquiries", enquiryRoutes);
 
 // Handle unknown routes
 app.use(notFound);
