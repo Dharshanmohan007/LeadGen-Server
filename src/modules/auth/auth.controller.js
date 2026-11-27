@@ -1,0 +1,149 @@
+import {
+  parseCookies,
+  SESSION_COOKIE_NAME,
+} from "../../middleware/auth.middleware.js";
+import {
+  changeAuthenticatedPassword,
+  loginPortalUser,
+  registerDsaAccount,
+  requestDsaPasswordReset,
+  resetPasswordWithToken,
+  revokeSessionByToken,
+  sanitizeUserForClient,
+} from "./auth.service.js";
+
+const buildSessionCookieOptions = ({ rememberMe, ttlMs }) => ({
+  httpOnly: true,
+  sameSite: "lax",
+  secure: process.env.NODE_ENV === "production",
+  path: "/",
+  ...(rememberMe ? { maxAge: ttlMs } : {}),
+});
+
+const clearSessionCookie = (res) => {
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+  });
+};
+
+export const signupDsa = async (req, res) => {
+  const user = await registerDsaAccount(req.validatedBody || req.body);
+
+  return res.status(201).json({
+    success: true,
+    message:
+      "Your DSA registration has been submitted successfully. Your account will be available after approval by the MUKTIVA administration team.",
+    data: { user },
+  });
+};
+
+export const loginDsa = async (req, res) => {
+  const { email, password, rememberMe } = req.validatedBody || req.body;
+  const result = await loginPortalUser({
+    email,
+    password,
+    expectedRole: "dsa",
+    rememberMe,
+    userAgent: req.get("user-agent"),
+  });
+
+  res.cookie(
+    SESSION_COOKIE_NAME,
+    result.rawSessionToken,
+    buildSessionCookieOptions(result)
+  );
+
+  return res.status(200).json({
+    success: true,
+    message: "Signed in to the MUKTIVA DSA portal.",
+    data: { user: result.user },
+  });
+};
+
+export const loginSuperAdmin = async (req, res) => {
+  const { email, password, rememberMe } = req.validatedBody || req.body;
+  const result = await loginPortalUser({
+    email,
+    password,
+    expectedRole: "super_admin",
+    rememberMe,
+    userAgent: req.get("user-agent"),
+  });
+
+  res.cookie(
+    SESSION_COOKIE_NAME,
+    result.rawSessionToken,
+    buildSessionCookieOptions(result)
+  );
+
+  return res.status(200).json({
+    success: true,
+    message: "Signed in to the MUKTIVA Super Admin portal.",
+    data: { user: result.user },
+  });
+};
+
+export const logout = async (req, res) => {
+  const cookies = parseCookies(req.headers?.cookie);
+  await revokeSessionByToken(cookies[SESSION_COOKIE_NAME]);
+  clearSessionCookie(res);
+
+  return res.status(200).json({
+    success: true,
+    message: "Signed out successfully.",
+  });
+};
+
+export const getCurrentUser = async (req, res) => {
+  return res.status(200).json({
+    success: true,
+    data: {
+      user: sanitizeUserForClient(req.user),
+    },
+  });
+};
+
+export const forgotPassword = async (req, res) => {
+  const { email } = req.validatedBody || req.body;
+  const resetResult = await requestDsaPasswordReset(email);
+
+  // Always return a generic non-enumerating response so account existence is never exposed
+  return res.status(200).json({
+    success: true,
+    message: resetResult.providerConfigured
+      ? "If an active DSA account exists for that email address, a password reset link has been sent."
+      : "Reset request recorded. Automated email delivery is not configured on this server yet; please contact your MUKTIVA Super Admin or configure SMTP settings.",
+  });
+};
+
+export const resetPassword = async (req, res) => {
+  const { token, password } = req.validatedBody || req.body;
+  await resetPasswordWithToken({ token, password });
+
+  clearSessionCookie(res);
+
+  return res.status(200).json({
+    success: true,
+    message:
+      "Your password has been reset successfully. You can now sign in with your new password.",
+  });
+};
+
+export const changePassword = async (req, res) => {
+  const { currentPassword, newPassword } = req.validatedBody || req.body;
+  await changeAuthenticatedPassword({
+    userId: req.user._id || req.user.id,
+    currentSessionId: req.sessionId,
+    currentPassword,
+    newPassword,
+  });
+
+  return res.status(200).json({
+    success: true,
+    message:
+      "Password updated successfully. Any other active sessions have been signed out.",
+  });
+};

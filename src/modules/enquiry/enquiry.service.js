@@ -1,5 +1,6 @@
 import Enquiry from "../../models/enquiry.model.js";
 import { generateReferenceId } from "../../utils/generateReference.js";
+import { triggerNewEnquiryNotifications } from "../notification/notification.service.js";
 
 const MAX_REFERENCE_GENERATION_ATTEMPTS = 5;
 
@@ -85,6 +86,10 @@ export const createEnquiry = async (enquiryData) => {
         status: "new",
         consent: consentEvidence,
       });
+
+      // Trigger Telegram alerts only after MongoDB confirms the enquiry save;
+      // background execution ensures Telegram failures never fail or roll back 201 Created.
+      triggerNewEnquiryNotifications(savedEnquiry);
 
       return {
         referenceId: savedEnquiry.referenceId,

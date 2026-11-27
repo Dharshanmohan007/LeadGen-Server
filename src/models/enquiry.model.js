@@ -1,5 +1,16 @@
 import mongoose from "mongoose";
 
+export const ENQUIRY_STATUS_VALUES = [
+  "new",
+  "contacted",
+  "in_progress",
+  "follow_up_required",
+  "qualified",
+  "converted",
+  "rejected",
+  "closed",
+];
+
 /**
  * Sub-schema storing verifiable consent evidence alongside the enquiry.
  * Recording when consent was accepted, the policy version, purpose, and
@@ -36,6 +47,65 @@ const consentEvidenceSchema = new mongoose.Schema(
     },
   },
   { _id: false }
+);
+
+const noteSchema = new mongoose.Schema(
+  {
+    text: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 1000,
+    },
+    authorId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+    authorName: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    createdAt: {
+      type: Date,
+      default: Date.now,
+    },
+  },
+  { _id: true }
+);
+
+const statusHistorySchema = new mongoose.Schema(
+  {
+    fromStatus: {
+      type: String,
+      default: null,
+    },
+    toStatus: {
+      type: String,
+      required: true,
+    },
+    changedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+    changedByName: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    note: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    changedAt: {
+      type: Date,
+      default: Date.now,
+    },
+  },
+  { _id: true }
 );
 
 const enquirySchema = new mongoose.Schema(
@@ -117,18 +187,39 @@ const enquirySchema = new mongoose.Schema(
       ],
     },
 
-    // --- Enquiry Tracking & Status ---
+    // --- Enquiry Tracking & CRM Management ---
     referenceId: {
       type: String,
       required: true,
       unique: true,
       trim: true,
     },
+    source: {
+      type: String,
+      enum: ["website"],
+      default: "website",
+    },
     status: {
       type: String,
       required: true,
-      enum: ["new", "contacted", "qualified", "closed"],
+      enum: ENQUIRY_STATUS_VALUES,
       default: "new",
+    },
+    isArchived: {
+      type: Boolean,
+      default: false,
+    },
+    archivedAt: {
+      type: Date,
+      default: null,
+    },
+    notes: {
+      type: [noteSchema],
+      default: [],
+    },
+    statusHistory: {
+      type: [statusHistorySchema],
+      default: [],
     },
 
     // --- Consent Evidence ---
@@ -143,9 +234,9 @@ const enquirySchema = new mongoose.Schema(
   }
 );
 
-// Indexes for fast enquiry lookup by customer phone and chronological listing
 enquirySchema.index({ mobile: 1 });
 enquirySchema.index({ createdAt: -1 });
+enquirySchema.index({ isArchived: 1, status: 1, createdAt: -1 });
 
 const Enquiry = mongoose.model("Enquiry", enquirySchema);
 

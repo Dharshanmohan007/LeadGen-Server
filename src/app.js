@@ -2,13 +2,21 @@ import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 
+import authRoutes from "./modules/auth/auth.routes.js";
+import dsaRoutes from "./modules/dsa/dsa.routes.js";
 import enquiryRoutes from "./modules/enquiry/enquiry.routes.js";
+import superAdminRoutes from "./modules/super-admin/superAdmin.routes.js";
+import telegramRoutes from "./modules/telegram/telegram.routes.js";
+import { warnIfTelegramUnconfigured } from "./config/telegram.config.js";
 import {
   notFound,
   errorHandler,
 } from "./middleware/error.middleware.js";
 
 const app = express();
+
+// Check Telegram env configuration after synchronous dotenv.config() runs in server.js
+setImmediate(() => warnIfTelegramUnconfigured());
 
 // Security headers
 app.use(helmet());
@@ -50,8 +58,20 @@ app.get("/api/health", (req, res) => {
   });
 });
 
+// Authentication routes (DSA & Super Admin login, signup, reset, session)
+app.use("/api/auth", authRoutes);
+
 // Public customer enquiry submission routes
 app.use("/api/enquiries", enquiryRoutes);
+
+// Protected DSA portal operations (dashboard, 3 enquiry modules, notifications, profile)
+app.use("/api/dsa", dsaRoutes);
+
+// Protected Super Admin approval foundation
+app.use("/api/super-admin", superAdminRoutes);
+
+// Telegram bot webhook and admin notification linking routes
+app.use("/api/telegram", telegramRoutes);
 
 // Handle unknown routes
 app.use(notFound);
