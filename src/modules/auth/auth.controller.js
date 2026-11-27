@@ -12,9 +12,16 @@ import {
   sanitizeUserForClient,
 } from "./auth.service.js";
 
-const getBaseSessionCookieOptions = () => {
+const getBaseSessionCookieOptions = (req) => {
+  const forwardedProto = req?.get?.("x-forwarded-proto");
+  const isHttps =
+    Boolean(req?.secure) ||
+    (typeof forwardedProto === "string" &&
+      forwardedProto.split(",")[0].trim() === "https");
   const isCrossSiteHttps =
-    process.env.NODE_ENV === "production" || process.env.VERCEL === "1";
+    process.env.NODE_ENV === "production" ||
+    process.env.VERCEL === "1" ||
+    isHttps;
 
   return {
     httpOnly: true,
@@ -24,13 +31,13 @@ const getBaseSessionCookieOptions = () => {
   };
 };
 
-const buildSessionCookieOptions = ({ rememberMe, ttlMs }) => ({
-  ...getBaseSessionCookieOptions(),
+const buildSessionCookieOptions = ({ rememberMe, ttlMs, req }) => ({
+  ...getBaseSessionCookieOptions(req),
   ...(rememberMe ? { maxAge: ttlMs } : {}),
 });
 
-const clearSessionCookie = (res) => {
-  res.clearCookie(SESSION_COOKIE_NAME, getBaseSessionCookieOptions());
+const clearSessionCookie = (res, req) => {
+  res.clearCookie(SESSION_COOKIE_NAME, getBaseSessionCookieOptions(req));
 };
 
 export const signupDsa = async (req, res) => {
@@ -57,7 +64,7 @@ export const loginDsa = async (req, res) => {
   res.cookie(
     SESSION_COOKIE_NAME,
     result.rawSessionToken,
-    buildSessionCookieOptions(result)
+    buildSessionCookieOptions({ ...result, req })
   );
 
   return res.status(200).json({
@@ -80,7 +87,7 @@ export const loginSuperAdmin = async (req, res) => {
   res.cookie(
     SESSION_COOKIE_NAME,
     result.rawSessionToken,
-    buildSessionCookieOptions(result)
+    buildSessionCookieOptions({ ...result, req })
   );
 
   return res.status(200).json({
@@ -93,7 +100,7 @@ export const loginSuperAdmin = async (req, res) => {
 export const logout = async (req, res) => {
   const cookies = parseCookies(req.headers?.cookie);
   await revokeSessionByToken(cookies[SESSION_COOKIE_NAME]);
-  clearSessionCookie(res);
+  clearSessionCookie(res, req);
 
   return res.status(200).json({
     success: true,
@@ -127,7 +134,7 @@ export const resetPassword = async (req, res) => {
   const { token, password } = req.validatedBody || req.body;
   await resetPasswordWithToken({ token, password });
 
-  clearSessionCookie(res);
+  clearSessionCookie(res, req);
 
   return res.status(200).json({
     success: true,

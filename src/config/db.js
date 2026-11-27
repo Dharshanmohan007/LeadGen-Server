@@ -1,5 +1,17 @@
-
 import mongoose from "mongoose";
+
+const attachConnectionListeners = () => {
+  if (globalThis.__muktivaMongooseListenersAttached) return;
+  globalThis.__muktivaMongooseListenersAttached = true;
+
+  mongoose.connection.on("disconnected", () => {
+    globalThis.__muktivaMongoosePromise = null;
+  });
+
+  mongoose.connection.on("error", () => {
+    globalThis.__muktivaMongoosePromise = null;
+  });
+};
 
 /**
  * Connects to MongoDB Atlas while caching the connection promise globally so
@@ -10,15 +22,21 @@ const connectDB = async () => {
     return mongoose.connection;
   }
 
-  const mongoURI = process.env.MONGODB_URI;
+  const mongoURI = process.env.MONGODB_URI?.trim();
   if (!mongoURI) {
-    throw new Error("MONGODB_URI is missing in environment variables");
+    const configError = new Error("MONGODB_URI is missing in environment variables");
+    configError.code = "DB_CONFIG_MISSING";
+    throw configError;
   }
+
+  attachConnectionListeners();
 
   if (!globalThis.__muktivaMongoosePromise) {
     globalThis.__muktivaMongoosePromise = mongoose
       .connect(mongoURI, {
         serverSelectionTimeoutMS: 10000,
+        socketTimeoutMS: 45000,
+        maxPoolSize: 10,
       })
       .then((connection) => {
         console.log(`MongoDB Connected: ${connection.connection.host}`);
