@@ -12,21 +12,25 @@ import {
   sanitizeUserForClient,
 } from "./auth.service.js";
 
+const getBaseSessionCookieOptions = () => {
+  const isCrossSiteHttps =
+    process.env.NODE_ENV === "production" || process.env.VERCEL === "1";
+
+  return {
+    httpOnly: true,
+    sameSite: process.env.COOKIE_SAME_SITE || (isCrossSiteHttps ? "none" : "lax"),
+    secure: isCrossSiteHttps,
+    path: "/",
+  };
+};
+
 const buildSessionCookieOptions = ({ rememberMe, ttlMs }) => ({
-  httpOnly: true,
-  sameSite: "lax",
-  secure: process.env.NODE_ENV === "production",
-  path: "/",
+  ...getBaseSessionCookieOptions(),
   ...(rememberMe ? { maxAge: ttlMs } : {}),
 });
 
 const clearSessionCookie = (res) => {
-  res.clearCookie(SESSION_COOKIE_NAME, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-  });
+  res.clearCookie(SESSION_COOKIE_NAME, getBaseSessionCookieOptions());
 };
 
 export const signupDsa = async (req, res) => {

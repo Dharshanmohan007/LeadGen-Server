@@ -15,6 +15,9 @@ import {
 
 const app = express();
 
+// Trust upstream reverse proxies (Vercel / load balancers) for accurate req.ip and HTTPS cookies
+app.set("trust proxy", 1);
+
 // Check Telegram env configuration after synchronous dotenv.config() runs in server.js
 setImmediate(() => warnIfTelegramUnconfigured());
 

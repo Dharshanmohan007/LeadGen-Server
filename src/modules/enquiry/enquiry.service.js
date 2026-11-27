@@ -1,6 +1,9 @@
 import Enquiry from "../../models/enquiry.model.js";
 import { generateReferenceId } from "../../utils/generateReference.js";
-import { triggerNewEnquiryNotifications } from "../notification/notification.service.js";
+import {
+  notifyAdminsAboutNewEnquiry,
+  triggerNewEnquiryNotifications,
+} from "../notification/notification.service.js";
 
 const MAX_REFERENCE_GENERATION_ATTEMPTS = 5;
 
@@ -87,9 +90,18 @@ export const createEnquiry = async (enquiryData) => {
         consent: consentEvidence,
       });
 
-      // Trigger Telegram alerts only after MongoDB confirms the enquiry save;
-      // background execution ensures Telegram failures never fail or roll back 201 Created.
-      triggerNewEnquiryNotifications(savedEnquiry);
+      // Trigger notifications only after MongoDB confirms the enquiry save.
+      // On serverless Vercel, await safely before responding so Lambda doesn't freeze background I/O.
+      if (process.env.VERCEL === "1") {
+        await notifyAdminsAboutNewEnquiry(savedEnquiry).catch((notifyError) => {
+          console.error(
+            `[Notification] Serverless notification error for ${savedEnquiry?.referenceId}:`,
+            notifyError?.message
+          );
+        });
+      } else {
+        triggerNewEnquiryNotifications(savedEnquiry);
+      }
 
       return {
         referenceId: savedEnquiry.referenceId,
