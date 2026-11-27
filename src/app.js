@@ -27,6 +27,8 @@ const DB_STATE_LABELS = {
 const normalizeOrigin = (origin) =>
   typeof origin === "string" ? origin.trim().replace(/\/+$/, "") : "";
 
+const DEPLOYED_FRONTEND_ORIGINS = ["https://lead-generation-clinet.vercel.app"];
+
 /**
  * Collects allowed CORS origins dynamically per request so ESM import order
  * (before dotenv.config() runs in server.js) never misses env vars, and supports
@@ -48,10 +50,14 @@ export const getAllowedOrigins = () => {
     process.env.NODE_ENV !== "production" &&
     process.env.VERCEL !== "1"
   ) {
-    return ["http://localhost:5173", "http://127.0.0.1:5173"];
+    return [
+      "http://localhost:5173",
+      "http://127.0.0.1:5173",
+      ...DEPLOYED_FRONTEND_ORIGINS,
+    ];
   }
 
-  return Array.from(new Set(configured));
+  return Array.from(new Set([...configured, ...DEPLOYED_FRONTEND_ORIGINS]));
 };
 
 const corsOptions = {
