@@ -123,8 +123,8 @@ app.use("/api", csrfAndContentTypeProtection);
 // Parse incoming JSON
 app.use(express.json({ limit: "10kb" }));
 
-// Parse URL-encoded data
-app.use(express.urlencoded({ extended: true }));
+// Parse URL-encoded data with matching payload cap
+app.use(express.urlencoded({ extended: true, limit: "10kb" }));
 
 // Root probe route
 app.get("/", (req, res) => {

@@ -31,6 +31,9 @@ const { requireRole, SESSION_COOKIE_NAME } = await import(
 const { resetRateLimiterStoresForTest } = await import(
   "../src/middleware/rateLimit.middleware.js"
 );
+const { resetCorsAuditThrottleForTest } = await import(
+  "../src/middleware/security.middleware.js"
+);
 const { hashPassword } = await import("../src/utils/password.js");
 const { default: logger } = await import("../src/utils/logger.js");
 
@@ -453,6 +456,7 @@ describe("Phase 8 — Persistent Security Audit Logging & Login History (Mocked 
 
   beforeEach(async () => {
     await resetRateLimiterStoresForTest();
+    resetCorsAuditThrottleForTest();
     inMemory.users = [];
     inMemory.sessions = [];
     inMemory.resetTokens = [];
@@ -1118,6 +1122,57 @@ describe("Phase 8 — Persistent Security Audit Logging & Login History (Mocked 
         }
       );
       assert.equal(capturedErr?.statusCode, 403);
+    });
+
+    it("audits throttled state-changing CORS blocks without storing attacker Origin or auditing GET/OPTIONS", async () => {
+      // Safe GET / OPTIONS CORS denials must NOT write AuditLog rows
+      const getDenied = await requestJson("/api/dsa/profile", {
+        method: "GET",
+        headers: { origin: "https://evil-cors-scan.example" },
+      });
+      assert.equal(getDenied.status, 403);
+      assert.equal(getDenied.json?.errorCode, "CORS_ORIGIN_DENIED");
+
+      const optionsDenied = await fetch(`${baseUrl}/api/auth/dsa/login`, {
+        method: "OPTIONS",
+        headers: {
+          origin: "https://evil-cors-scan.example",
+          "access-control-request-method": "POST",
+        },
+      });
+      assert.equal(optionsDenied.status, 403);
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(
+        inMemory.auditLogs.filter((e) => e.action === "cors_origin_blocked").length,
+        0
+      );
+
+      // State-changing CORS rejection logs 1 sanitized audit event and throttles repeats from same IP
+      const postDenied1 = await requestJson("/api/auth/dsa/login", {
+        method: "POST",
+        origin: "https://evil-cors-attacker.example",
+        body: { email: activeDsaUser.email, password: "StrongPass@123" },
+      });
+      assert.equal(postDenied1.status, 403);
+      assert.equal(postDenied1.json?.errorCode, "CORS_ORIGIN_DENIED");
+
+      const postDenied2 = await requestJson("/api/auth/dsa/login", {
+        method: "POST",
+        origin: "https://evil-cors-attacker-2.example",
+        body: { email: activeDsaUser.email, password: "StrongPass@123" },
+      });
+      assert.equal(postDenied2.status, 403);
+      assert.equal(postDenied2.json?.errorCode, "CORS_ORIGIN_DENIED");
+
+      await new Promise((r) => setTimeout(r, 15));
+      const corsLogs = inMemory.auditLogs.filter(
+        (e) => e.action === "cors_origin_blocked"
+      );
+      assert.equal(corsLogs.length, 1);
+      assert.equal(corsLogs[0].eventType, "security.csrf_blocked");
+      assert.equal(corsLogs[0].metadata.errorCode, "CORS_ORIGIN_DENIED");
+      assert.equal(corsLogs[0].metadata.reason, "untrusted_origin");
+      assert.ok(!JSON.stringify(corsLogs[0]).includes("evil-cors-attacker"));
     });
   });
 

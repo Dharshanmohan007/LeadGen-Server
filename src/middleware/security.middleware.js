@@ -135,8 +135,51 @@ export const getAllowedOrigins = (env = process.env) => {
   );
 };
 
-export const createCorsMiddleware = () =>
-  cors({
+const CORS_AUDIT_COOLDOWN_MS = 60 * 1000;
+const MAX_CORS_THROTTLE_ENTRIES = 1000;
+const corsAuditCooldownMap = new Map();
+
+export const resetCorsAuditThrottleForTest = () => {
+  if (process.env.NODE_ENV === "test") {
+    corsAuditCooldownMap.clear();
+  }
+};
+
+const shouldAuditCorsRejection = (req) => {
+  const method = String(req.method || "GET").toUpperCase();
+  if (SAFE_HTTP_METHODS.has(method)) {
+    return false;
+  }
+
+  const now = Date.now();
+  const context = extractRequestAuditContext(req);
+  const ipKey = context.ipAddress || "unknown";
+  const lastLoggedAt = corsAuditCooldownMap.get(ipKey);
+
+  if (lastLoggedAt !== undefined && now - lastLoggedAt < CORS_AUDIT_COOLDOWN_MS) {
+    return false;
+  }
+
+  if (corsAuditCooldownMap.size >= MAX_CORS_THROTTLE_ENTRIES) {
+    for (const [k, ts] of corsAuditCooldownMap.entries()) {
+      if (now - ts >= CORS_AUDIT_COOLDOWN_MS) {
+        corsAuditCooldownMap.delete(k);
+      }
+    }
+    if (corsAuditCooldownMap.size >= MAX_CORS_THROTTLE_ENTRIES) {
+      const oldestKey = corsAuditCooldownMap.keys().next().value;
+      if (oldestKey !== undefined) {
+        corsAuditCooldownMap.delete(oldestKey);
+      }
+    }
+  }
+
+  corsAuditCooldownMap.set(ipKey, now);
+  return true;
+};
+
+export const createCorsMiddleware = () => {
+  const corsMiddleware = cors({
     origin(requestOrigin, callback) {
       if (!requestOrigin) {
         return callback(null, true);
@@ -166,6 +209,27 @@ export const createCorsMiddleware = () =>
     optionsSuccessStatus: 204,
     maxAge: 600,
   });
+
+  return (req, res, next) => {
+    corsMiddleware(req, res, (err) => {
+      if (err?.errorCode === "CORS_ORIGIN_DENIED" && shouldAuditCorsRejection(req)) {
+        void recordAuditEvent({
+          eventType: "security.csrf_blocked",
+          category: "security",
+          actorRole: "anonymous",
+          action: "cors_origin_blocked",
+          outcome: "failure",
+          requestContext: extractRequestAuditContext(req),
+          metadata: {
+            errorCode: "CORS_ORIGIN_DENIED",
+            reason: "untrusted_origin",
+          },
+        });
+      }
+      return next(err);
+    });
+  };
+};
 
 /**
  * Configures Helmet security headers tailored for the Express JSON API backend.
