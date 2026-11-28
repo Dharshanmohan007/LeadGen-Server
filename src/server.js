@@ -3,27 +3,40 @@ import dns from "node:dns";
 
 dotenv.config();
 
-// Use Google DNS for MongoDB SRV resolution
+// Use Google DNS for MongoDB SRV resolution in local development
 dns.setServers(["8.8.8.8"]);
 
 import app from "./app.js";
 import connectDB from "./config/db.js";
-
-const PORT = process.env.PORT || 5000;
+import { assertValidEnv } from "./config/env.js";
+import logger, { redactSensitiveText } from "./utils/logger.js";
 
 const startServer = async () => {
   try {
+    const envCheck = assertValidEnv();
+    const port = envCheck.summary.port;
+
     // Connect MongoDB first
     await connectDB();
 
-    // Start Express server after DB connection
-    app.listen(PORT, () => {
-      console.log(`LoanFlow Server running on port ${PORT}`);
-      console.log(`Environment: ${process.env.NODE_ENV}`);
+    // Start Express server after env validation and DB connection
+    app.listen(port, () => {
+      logger.info(
+        {
+          port,
+          environment: envCheck.summary.nodeEnv,
+        },
+        "LoanFlow server started"
+      );
     });
-
   } catch (error) {
-    console.error("Server startup failed:", error.message);
+    logger.error(
+      {
+        errorCode: error?.code || "STARTUP_FAILED",
+        errMessage: redactSensitiveText(error?.message),
+      },
+      "Server startup failed"
+    );
     process.exit(1);
   }
 };

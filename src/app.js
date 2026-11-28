@@ -1,9 +1,8 @@
 import express from "express";
-import cors from "cors";
-import helmet from "helmet";
 import mongoose from "mongoose";
 
 import connectDB from "./config/db.js";
+import { validateEnv } from "./config/env.js";
 import authRoutes from "./modules/auth/auth.routes.js";
 import dsaRoutes from "./modules/dsa/dsa.routes.js";
 import enquiryRoutes from "./modules/enquiry/enquiry.routes.js";
@@ -14,75 +13,24 @@ import {
   notFound,
   errorHandler,
 } from "./middleware/error.middleware.js";
+import {
+  additionalSecurityHeaders,
+  configureHelmetMiddleware,
+  createCorsMiddleware,
+  csrfAndContentTypeProtection,
+  getAllowedOrigins,
+} from "./middleware/security.middleware.js";
+import { attachRequestContext } from "./modules/audit/audit.service.js";
 
 const app = express();
+
+export { getAllowedOrigins };
 
 const DB_STATE_LABELS = {
   0: "disconnected",
   1: "connected",
   2: "connecting",
   3: "disconnecting",
-};
-
-const normalizeOrigin = (origin) =>
-  typeof origin === "string" ? origin.trim().replace(/\/+$/, "") : "";
-
-const DEPLOYED_FRONTEND_ORIGINS = ["https://lead-generation-clinet.vercel.app"];
-
-/**
- * Collects allowed CORS origins dynamically per request so ESM import order
- * (before dotenv.config() runs in server.js) never misses env vars, and supports
- * comma-separated origins across CLIENT_URL, FRONTEND_URL, and ALLOWED_ORIGINS.
- */
-export const getAllowedOrigins = () => {
-  const configured = [
-    process.env.CLIENT_URL,
-    process.env.FRONTEND_URL,
-    process.env.ALLOWED_ORIGINS,
-  ]
-    .filter(Boolean)
-    .flatMap((entry) => String(entry).split(","))
-    .map(normalizeOrigin)
-    .filter(Boolean);
-
-  if (
-    configured.length === 0 &&
-    process.env.NODE_ENV !== "production" &&
-    process.env.VERCEL !== "1"
-  ) {
-    return [
-      "http://localhost:5173",
-      "http://127.0.0.1:5173",
-      ...DEPLOYED_FRONTEND_ORIGINS,
-    ];
-  }
-
-  return Array.from(new Set([...configured, ...DEPLOYED_FRONTEND_ORIGINS]));
-};
-
-const corsOptions = {
-  origin(requestOrigin, callback) {
-    if (!requestOrigin) {
-      return callback(null, true);
-    }
-
-    const normalizedRequestOrigin = normalizeOrigin(requestOrigin);
-    const allowedOrigins = getAllowedOrigins();
-
-    if (allowedOrigins.includes(normalizedRequestOrigin)) {
-      return callback(null, true);
-    }
-
-    const corsError = new Error(
-      `Origin ${requestOrigin} is not allowed by CORS.`
-    );
-    corsError.statusCode = 403;
-    return callback(corsError);
-  },
-  credentials: true,
-  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With"],
-  optionsSuccessStatus: 204,
 };
 
 /**
@@ -109,31 +57,68 @@ const ensureDatabaseConnection = async (req, res, next) => {
   } catch (error) {
     const dbError = new Error(
       error?.code === "DB_CONFIG_MISSING"
-        ? "Database configuration missing: MONGODB_URI is not set on the server."
-        : "Database connection unavailable. Verify MONGODB_URI and MongoDB Atlas Network Access."
+        ? "Server configuration error. Please contact support."
+        : "Database connection unavailable. Please try again shortly."
     );
     dbError.statusCode = 503;
+    dbError.errorCode = "DATABASE_UNAVAILABLE";
+    dbError.expose = true;
     dbError.cause = error;
     return next(dbError);
   }
 };
 
-// Trust upstream reverse proxies (Vercel / load balancers) for accurate req.ip and HTTPS cookies
-app.set("trust proxy", 1);
+/**
+ * Resolves Express `trust proxy` without ever allowing permissive `true`
+ * (which would let clients spoof arbitrary X-Forwarded-For chains).
+ * - On Vercel (`VERCEL=1`) or `NODE_ENV=production`: trusts 1 proxy hop by default.
+ * - Directly hosted local dev / test: defaults to `false` unless `TRUST_PROXY` is configured.
+ */
+export const resolveTrustProxy = (env = process.env) => {
+  const configured = env.TRUST_PROXY?.trim().toLowerCase();
+  if (configured !== undefined && configured !== "") {
+    if (configured === "false" || configured === "0") {
+      return false;
+    }
+    const hops = Number(configured);
+    if (Number.isInteger(hops) && hops >= 1 && hops <= 5) {
+      return hops;
+    }
+    return 1;
+  }
 
-// Check Telegram env configuration after synchronous dotenv.config() runs in server.js
-setImmediate(() => warnIfTelegramUnconfigured());
+  if (env.VERCEL === "1" || env.NODE_ENV === "production") {
+    return 1;
+  }
 
-// CORS must run before Helmet and route/DB middleware so preflight OPTIONS and
-// error responses always carry the required Access-Control-Allow-* headers.
-app.use(cors(corsOptions));
+  return false;
+};
 
-// Security headers (allow cross-origin API responses for separated frontend deployment)
-app.use(
-  helmet({
-    crossOriginResourcePolicy: { policy: "cross-origin" },
-  })
-);
+// Trust only the explicitly configured/platform proxy hops (never permissive `true`)
+app.set("trust proxy", resolveTrustProxy());
+
+// Check Telegram & environment configuration after synchronous dotenv.config() runs in server.js
+setImmediate(() => {
+  warnIfTelegramUnconfigured();
+  if (process.env.VERCEL === "1") {
+    validateEnv();
+  }
+});
+
+// Assign correlation ID (`req.requestId` / `X-Request-Id`) across logs and audit trails
+app.use(attachRequestContext);
+
+// HTTP security headers (Helmet + Permissions-Policy + HTTPS-production-only HSTS)
+// Applied before CORS so even preflight 204 and rejected 403 responses carry security headers.
+app.use(configureHelmetMiddleware());
+app.use(additionalSecurityHeaders);
+
+// CORS must run before CSRF, route, and DB middleware so preflight OPTIONS and
+// error responses carry the required Access-Control-Allow-* headers for allowed origins.
+app.use(createCorsMiddleware());
+
+// CSRF origin/referer and JSON Content-Type validation for state-changing API routes
+app.use("/api", csrfAndContentTypeProtection);
 
 // Parse incoming JSON
 app.use(express.json({ limit: "10kb" }));

@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import logger, { redactSensitiveText } from "../utils/logger.js";
 
 const attachConnectionListeners = () => {
   if (globalThis.__muktivaMongooseListenersAttached) return;
@@ -6,10 +7,15 @@ const attachConnectionListeners = () => {
 
   mongoose.connection.on("disconnected", () => {
     globalThis.__muktivaMongoosePromise = null;
+    logger.warn("MongoDB connection disconnected");
   });
 
-  mongoose.connection.on("error", () => {
+  mongoose.connection.on("error", (error) => {
     globalThis.__muktivaMongoosePromise = null;
+    logger.error(
+      { errMessage: redactSensitiveText(error?.message) },
+      "MongoDB connection error"
+    );
   });
 };
 
@@ -39,12 +45,21 @@ const connectDB = async () => {
         maxPoolSize: 10,
       })
       .then((connection) => {
-        console.log(`MongoDB Connected: ${connection.connection.host}`);
+        logger.info(
+          { host: connection.connection.host },
+          "MongoDB connected"
+        );
         return connection;
       })
       .catch((error) => {
         globalThis.__muktivaMongoosePromise = null;
-        console.error("MongoDB Connection Failed:", error.message);
+        logger.error(
+          {
+            errName: error?.name,
+            errMessage: redactSensitiveText(error?.message),
+          },
+          "MongoDB connection failed"
+        );
         throw error;
       });
   }

@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { isStrictObjectId } from "../../middleware/validate.middleware.js";
 import {
   getDashboardUrlForRole,
   isTelegramConfigured,
@@ -379,9 +380,10 @@ export const markPortalNotificationRead = async ({
   adminId,
   notificationId,
 }) => {
-  if (!mongoose.Types.ObjectId.isValid(notificationId)) {
+  if (!isStrictObjectId(notificationId)) {
     const err = new Error("Invalid notification ID.");
     err.statusCode = 400;
+    err.errorCode = "INVALID_ID";
     throw err;
   }
 

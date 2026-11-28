@@ -1,3 +1,4 @@
+import { extractRequestAuditContext } from "../audit/audit.service.js";
 import {
   getUnreadCountForAdmin,
   listPortalNotificationsForAdmin,
@@ -24,7 +25,8 @@ export const getProfile = async (req, res) => {
 export const patchProfile = async (req, res) => {
   const updated = await updateDsaProfile(
     getAuthUserId(req),
-    req.validatedBody || req.body
+    req.validatedBody || req.body,
+    extractRequestAuditContext(req)
   );
   return res.status(200).json({
     success: true,
@@ -34,19 +36,21 @@ export const patchProfile = async (req, res) => {
 };
 
 export const getDashboardStats = async (req, res) => {
-  const stats = await getDsaDashboardStats(req.query.period);
+  const query = req.validatedQuery || req.query;
+  const stats = await getDsaDashboardStats(query.period);
   return res.status(200).json({ success: true, data: stats });
 };
 
 export const getDashboardRecentEnquiries = async (req, res) => {
-  const items = await getRecentDsaEnquiries(req.query.limit);
+  const query = req.validatedQuery || req.query;
+  const items = await getRecentDsaEnquiries(query.limit);
   return res.status(200).json({ success: true, data: { items } });
 };
 
 export const listWebsiteEnquiries = async (req, res) => {
   const data = await listEnquiriesBySource({
     source: "website",
-    query: req.query,
+    query: req.validatedQuery || req.query,
   });
   return res.status(200).json({ success: true, data });
 };
@@ -54,7 +58,7 @@ export const listWebsiteEnquiries = async (req, res) => {
 export const listCibilEnquiries = async (req, res) => {
   const data = await listEnquiriesBySource({
     source: "cibil",
-    query: req.query,
+    query: req.validatedQuery || req.query,
   });
   return res.status(200).json({ success: true, data });
 };
@@ -62,23 +66,27 @@ export const listCibilEnquiries = async (req, res) => {
 export const listBankRejectedEnquiries = async (req, res) => {
   const data = await listEnquiriesBySource({
     source: "bank_rejected",
-    query: req.query,
+    query: req.validatedQuery || req.query,
   });
   return res.status(200).json({ success: true, data });
 };
 
 export const getEnquiryBySourceAndId = (source) => async (req, res) => {
+  const params = req.validatedParams || req.params;
+  const query = req.validatedQuery || req.query;
   const enquiry = await getEnquiryDetail({
-    id: req.params.id,
-    source: source || req.query.source,
+    id: params.id,
+    source: source || query.source,
   });
   return res.status(200).json({ success: true, data: { enquiry } });
 };
 
 export const patchEnquiryBySourceAndId = (source) => async (req, res) => {
+  const params = req.validatedParams || req.params;
+  const query = req.validatedQuery || req.query;
   const enquiry = await updateEnquiryByDsa({
-    id: req.params.id,
-    source: source || req.query.source,
+    id: params.id,
+    source: source || query.source,
     payload: req.validatedBody || req.body,
     actor: req.user,
   });
@@ -91,12 +99,13 @@ export const patchEnquiryBySourceAndId = (source) => async (req, res) => {
 };
 
 export const getNotifications = async (req, res) => {
+  const query = req.validatedQuery || req.query;
   const result = await listPortalNotificationsForAdmin({
     adminId: getAuthUserId(req),
-    readStatus: req.query.readStatus,
-    source: req.query.source,
-    page: req.query.page,
-    limit: req.query.limit,
+    readStatus: query.readStatus,
+    source: query.source,
+    page: query.page,
+    limit: query.limit,
   });
 
   return res.status(200).json({ success: true, data: result });
@@ -108,9 +117,10 @@ export const getUnreadNotificationCount = async (req, res) => {
 };
 
 export const markNotificationRead = async (req, res) => {
+  const params = req.validatedParams || req.params;
   const data = await markPortalNotificationRead({
     adminId: getAuthUserId(req),
-    notificationId: req.params.id,
+    notificationId: params.id,
   });
   return res.status(200).json({
     success: true,

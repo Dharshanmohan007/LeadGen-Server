@@ -1,6 +1,10 @@
 import crypto from "node:crypto";
 import Session from "../models/session.model.js";
 import User from "../models/user.model.js";
+import {
+  extractRequestAuditContext,
+  recordAuditEvent,
+} from "../modules/audit/audit.service.js";
 
 export const SESSION_COOKIE_NAME = "muktiva_session";
 
@@ -35,40 +39,64 @@ export const parseCookies = (cookieHeader = "") => {
 
 /**
  * Verifies the HttpOnly session cookie against MongoDB `Session` and active
- * `User` records. Rejects unauthenticated, expired, pending, or inactive users.
+ * `User` records. Rejects unauthenticated, expired, role-mismatched, pending,
+ * or inactive users across all environments (including tests and Vercel).
  */
 export const requireAuth = async (req, res, next) => {
+  const requestContext = extractRequestAuditContext(req);
   try {
-    // Allow unit tests to inject a mock user only when explicitly passed in req.user during test harness runs
-    if (process.env.NODE_ENV === "test" && req.user && (req.user._id || req.user.id)) {
-      if (req.user.status && req.user.status !== "active") {
-        const err = new Error("Your admin account is not active.");
-        err.statusCode = 403;
-        return next(err);
-      }
-      return next();
-    }
-
     const cookies = parseCookies(req.headers?.cookie);
     const rawToken = cookies[SESSION_COOKIE_NAME];
 
     if (!rawToken) {
+      await recordAuditEvent({
+        eventType: "security.unauthorized_access",
+        category: "security",
+        actorRole: "anonymous",
+        action: "unauthorized_access",
+        outcome: "failure",
+        requestContext,
+        metadata: { errorCode: "AUTH_REQUIRED", reason: "missing_cookie" },
+      });
       const authError = new Error("Authentication required. Please sign in.");
       authError.statusCode = 401;
+      authError.errorCode = "AUTH_REQUIRED";
       return next(authError);
     }
 
     const tokenHash = hashSessionToken(rawToken);
-    const session = await Session.findOne({
-      tokenHash,
-      expiresAt: { $gt: new Date() },
-    });
+    const session = await Session.findOne({ tokenHash });
 
-    if (!session) {
+    if (!session || session.expiresAt <= new Date()) {
+      if (session) {
+        await Session.deleteOne({ _id: session._id });
+        await recordAuditEvent({
+          eventType: "auth.session_expired",
+          category: "auth",
+          actorUserId: session.userId,
+          actorRole: session.role || "unknown",
+          targetUserId: session.userId,
+          action: "session_expired",
+          outcome: "failure",
+          requestContext,
+          metadata: { errorCode: "SESSION_EXPIRED", reason: "expired" },
+        });
+      } else {
+        await recordAuditEvent({
+          eventType: "security.unauthorized_access",
+          category: "security",
+          actorRole: "anonymous",
+          action: "unauthorized_access",
+          outcome: "failure",
+          requestContext,
+          metadata: { errorCode: "SESSION_EXPIRED", reason: "session_not_found" },
+        });
+      }
       const expiredError = new Error(
         "Your session has expired or is invalid. Please sign in again."
       );
       expiredError.statusCode = 401;
+      expiredError.errorCode = "SESSION_EXPIRED";
       return next(expiredError);
     }
 
@@ -78,18 +106,73 @@ export const requireAuth = async (req, res, next) => {
 
     if (!user) {
       await Session.deleteOne({ _id: session._id });
+      await recordAuditEvent({
+        eventType: "security.unauthorized_access",
+        category: "security",
+        actorUserId: session.userId,
+        actorRole: session.role || "unknown",
+        targetUserId: session.userId,
+        action: "session_user_missing",
+        outcome: "failure",
+        requestContext,
+        metadata: { errorCode: "SESSION_INVALID", reason: "user_not_found" },
+      });
       const missingUserError = new Error("Account no longer exists.");
       missingUserError.statusCode = 401;
+      missingUserError.errorCode = "SESSION_INVALID";
       return next(missingUserError);
     }
 
+    if (session.role !== user.role) {
+      await Session.deleteOne({ _id: session._id });
+      await recordAuditEvent({
+        eventType: "auth.session_revoked",
+        category: "auth",
+        actorUserId: user._id,
+        actorRole: user.role,
+        targetUserId: user._id,
+        action: "session_revoked",
+        outcome: "failure",
+        requestContext,
+        metadata: {
+          errorCode: "SESSION_ROLE_MISMATCH",
+          reason: "role_mismatch",
+        },
+      });
+      const mismatchError = new Error(
+        "Session role mismatch detected. Please sign in again."
+      );
+      mismatchError.statusCode = 401;
+      mismatchError.errorCode = "SESSION_ROLE_MISMATCH";
+      return next(mismatchError);
+    }
+
     if (user.status !== "active") {
+      await Session.deleteMany({ userId: user._id });
+      const statusCodeError =
+        user.status === "pending" ? "ACCOUNT_PENDING" : "ACCOUNT_INACTIVE";
+      await recordAuditEvent({
+        eventType: "auth.session_revoked",
+        category: "auth",
+        actorUserId: user._id,
+        actorRole: user.role,
+        targetUserId: user._id,
+        action: "session_revoked",
+        outcome: "failure",
+        requestContext,
+        metadata: {
+          errorCode: statusCodeError,
+          reason: user.status,
+          sessionsRevoked: true,
+        },
+      });
       const statusError = new Error(
         user.status === "pending"
           ? "Your account is awaiting Super Admin approval."
           : "Your account has been deactivated."
       );
       statusError.statusCode = 403;
+      statusError.errorCode = statusCodeError;
       return next(statusError);
     }
 
@@ -106,10 +189,24 @@ export const requireRole = (...allowedRoles) => {
     const role = req.user?.role;
 
     if (!role || !allowedRoles.includes(role)) {
+      void recordAuditEvent({
+        eventType: "security.forbidden_role_access",
+        category: "security",
+        actorUserId: req.user?._id || req.user?.id || null,
+        actorRole: role || "anonymous",
+        action: "forbidden_role_access",
+        outcome: "failure",
+        requestContext: extractRequestAuditContext(req),
+        metadata: {
+          errorCode: "FORBIDDEN_ROLE",
+          attemptedRoles: allowedRoles,
+        },
+      });
       const forbiddenError = new Error(
         "Forbidden: your account role does not permit access to this resource."
       );
       forbiddenError.statusCode = 403;
+      forbiddenError.errorCode = "FORBIDDEN_ROLE";
       return next(forbiddenError);
     }
 

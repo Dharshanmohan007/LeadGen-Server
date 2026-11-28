@@ -1,6 +1,11 @@
 import express from "express";
-import rateLimit from "express-rate-limit";
 import { requireAuth, requireRole } from "../../middleware/auth.middleware.js";
+import {
+  protectedUnauthIpLimiter,
+  telegramAdminLimiter,
+  telegramLinkLimiter,
+  telegramWebhookLimiter,
+} from "../../middleware/rateLimit.middleware.js";
 import { validateBody } from "../../middleware/validate.middleware.js";
 import {
   disconnectTelegram,
@@ -13,50 +18,45 @@ import { updateTelegramNotificationsSchema } from "./telegram.validator.js";
 
 const router = express.Router();
 
-const linkGenerationLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 20,
-  standardHeaders: "draft-8",
-  legacyHeaders: false,
-  message: {
-    success: false,
-    message:
-      "Too many Telegram link requests. Please wait a few minutes and try again.",
-  },
-});
-
 // Authenticated admin endpoints (scoped strictly to req.user)
 router.post(
   "/link",
+  protectedUnauthIpLimiter,
   requireAuth,
   requireRole("dsa", "super_admin"),
-  linkGenerationLimiter,
+  telegramLinkLimiter,
   requestTelegramLink
 );
 
 router.get(
   "/status",
+  protectedUnauthIpLimiter,
   requireAuth,
   requireRole("dsa", "super_admin"),
+  telegramAdminLimiter,
   getTelegramStatus
 );
 
 router.patch(
   "/notifications",
+  protectedUnauthIpLimiter,
   requireAuth,
   requireRole("dsa", "super_admin"),
+  telegramAdminLimiter,
   validateBody(updateTelegramNotificationsSchema),
   updateTelegramNotifications
 );
 
 router.delete(
   "/disconnect",
+  protectedUnauthIpLimiter,
   requireAuth,
   requireRole("dsa", "super_admin"),
+  telegramAdminLimiter,
   disconnectTelegram
 );
 
 // Public webhook endpoint protected via X-Telegram-Bot-Api-Secret-Token verification
-router.post("/webhook", handleTelegramWebhook);
+router.post("/webhook", telegramWebhookLimiter, handleTelegramWebhook);
 
 export default router;

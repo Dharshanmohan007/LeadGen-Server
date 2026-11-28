@@ -2,6 +2,7 @@ import {
   parseCookies,
   SESSION_COOKIE_NAME,
 } from "../../middleware/auth.middleware.js";
+import { extractRequestAuditContext } from "../audit/audit.service.js";
 import {
   changeAuthenticatedPassword,
   loginPortalUser,
@@ -23,10 +24,14 @@ const getBaseSessionCookieOptions = (req) => {
     process.env.VERCEL === "1" ||
     isHttps;
 
+  const sameSite =
+    process.env.COOKIE_SAME_SITE || (isCrossSiteHttps ? "none" : "lax");
+
   return {
     httpOnly: true,
-    sameSite: process.env.COOKIE_SAME_SITE || (isCrossSiteHttps ? "none" : "lax"),
-    secure: isCrossSiteHttps,
+    sameSite,
+    // SameSite=None cookies require Secure=true in modern browsers
+    secure: sameSite === "none" ? true : isCrossSiteHttps,
     path: "/",
   };
 };
@@ -41,7 +46,10 @@ const clearSessionCookie = (res, req) => {
 };
 
 export const signupDsa = async (req, res) => {
-  const user = await registerDsaAccount(req.validatedBody || req.body);
+  const user = await registerDsaAccount(
+    req.validatedBody || req.body,
+    extractRequestAuditContext(req)
+  );
 
   return res.status(201).json({
     success: true,
@@ -59,6 +67,7 @@ export const loginDsa = async (req, res) => {
     expectedRole: "dsa",
     rememberMe,
     userAgent: req.get("user-agent"),
+    requestContext: extractRequestAuditContext(req),
   });
 
   res.cookie(
@@ -82,6 +91,7 @@ export const loginSuperAdmin = async (req, res) => {
     expectedRole: "super_admin",
     rememberMe,
     userAgent: req.get("user-agent"),
+    requestContext: extractRequestAuditContext(req),
   });
 
   res.cookie(
@@ -99,7 +109,10 @@ export const loginSuperAdmin = async (req, res) => {
 
 export const logout = async (req, res) => {
   const cookies = parseCookies(req.headers?.cookie);
-  await revokeSessionByToken(cookies[SESSION_COOKIE_NAME]);
+  await revokeSessionByToken(
+    cookies[SESSION_COOKIE_NAME],
+    extractRequestAuditContext(req)
+  );
   clearSessionCookie(res, req);
 
   return res.status(200).json({
@@ -119,7 +132,10 @@ export const getCurrentUser = async (req, res) => {
 
 export const forgotPassword = async (req, res) => {
   const { email } = req.validatedBody || req.body;
-  const resetResult = await requestDsaPasswordReset(email);
+  const resetResult = await requestDsaPasswordReset(
+    email,
+    extractRequestAuditContext(req)
+  );
 
   // Always return a generic non-enumerating response so account existence is never exposed
   return res.status(200).json({
@@ -132,7 +148,11 @@ export const forgotPassword = async (req, res) => {
 
 export const resetPassword = async (req, res) => {
   const { token, password } = req.validatedBody || req.body;
-  await resetPasswordWithToken({ token, password });
+  await resetPasswordWithToken({
+    token,
+    password,
+    requestContext: extractRequestAuditContext(req),
+  });
 
   clearSessionCookie(res, req);
 
@@ -150,6 +170,7 @@ export const changePassword = async (req, res) => {
     currentSessionId: req.sessionId,
     currentPassword,
     newPassword,
+    requestContext: extractRequestAuditContext(req),
   });
 
   return res.status(200).json({

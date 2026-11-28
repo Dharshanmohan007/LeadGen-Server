@@ -1,6 +1,13 @@
 import express from "express";
-import rateLimit from "express-rate-limit";
 import { requireAuth } from "../../middleware/auth.middleware.js";
+import {
+  changePasswordLimiter,
+  loginLimiter,
+  passwordRecoveryLimiter,
+  protectedUnauthIpLimiter,
+  sessionEndpointLimiter,
+  signupLimiter,
+} from "../../middleware/rateLimit.middleware.js";
 import { validateBody } from "../../middleware/validate.middleware.js";
 import {
   changePassword,
@@ -22,59 +29,49 @@ import {
 
 const router = express.Router();
 
-const authRateLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  limit: 25,
-  standardHeaders: "draft-8",
-  legacyHeaders: false,
-  message: {
-    success: false,
-    message:
-      "Too many authentication attempts from this IP. Please wait a few minutes and try again.",
-  },
-});
-
 router.post(
   "/dsa/signup",
-  authRateLimiter,
+  signupLimiter,
   validateBody(dsaSignupSchema),
   signupDsa
 );
 
 router.post(
   "/dsa/login",
-  authRateLimiter,
+  loginLimiter,
   validateBody(loginSchema),
   loginDsa
 );
 
 router.post(
   "/super-admin/login",
-  authRateLimiter,
+  loginLimiter,
   validateBody(loginSchema),
   loginSuperAdmin
 );
 
-router.post("/logout", logout);
-router.get("/me", requireAuth, getCurrentUser);
+router.post("/logout", sessionEndpointLimiter, logout);
+router.get("/me", sessionEndpointLimiter, requireAuth, getCurrentUser);
 
 router.post(
   "/forgot-password",
-  authRateLimiter,
+  passwordRecoveryLimiter,
   validateBody(forgotPasswordSchema),
   forgotPassword
 );
 
 router.post(
   "/reset-password",
-  authRateLimiter,
+  passwordRecoveryLimiter,
   validateBody(resetPasswordSchema),
   resetPassword
 );
 
 router.post(
   "/change-password",
+  protectedUnauthIpLimiter,
   requireAuth,
+  changePasswordLimiter,
   validateBody(changePasswordSchema),
   changePassword
 );
