@@ -1,9 +1,7 @@
 import mongoose from "mongoose";
 import { isStrictObjectId } from "../../middleware/validate.middleware.js";
 import {
-  getDashboardUrlForRole,
   isTelegramConfigured,
-  sanitizeDashboardUrl,
   warnIfTelegramUnconfigured,
 } from "../../config/telegram.config.js";
 import Notification from "../../models/notification.model.js";
@@ -27,6 +25,9 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const DIVIDER_LINE = "━━━━━━━━━━━━━━━━━━━━";
 const DEFAULT_LOAN_TYPE = "Personal Loan";
+const INR_NUMBER_FORMATTER = new Intl.NumberFormat("en-IN", {
+  maximumFractionDigits: 0,
+});
 
 /**
  * Escapes dynamic text for safe rendering under Telegram HTML parse mode
@@ -50,12 +51,26 @@ const normalizeFieldText = (value, fallback) => {
 };
 
 /**
- * Builds the MUKTIVA-branded, PII-free Telegram HTML alert for a new enquiry.
- * Never includes applicant name, mobile number, income, EMI, or identity data.
+ * Formats a non-negative numeric amount using Indian numbering (₹8,00,000).
+ */
+export const formatInrAmount = (value) => {
+  if (value === null || value === undefined || value === "") {
+    return "Not specified";
+  }
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric) || numeric < 0) {
+    return "Not specified";
+  }
+  return `₹${INR_NUMBER_FORMATTER.format(Math.round(numeric))}`;
+};
+
+/**
+ * Builds the MUKTIVA-branded Telegram HTML alert containing structured customer,
+ * loan, location, and application summary fields with strict HTML escaping.
  */
 export const buildNewLeadNotificationMessage = (
   enquiryOrReferenceId,
-  dashboardUrlOrOptions,
+  dashboardUrlOrOptions = {},
   maybeOptions = {}
 ) => {
   const isObjectInput =
@@ -66,33 +81,33 @@ export const buildNewLeadNotificationMessage = (
       ? dashboardUrlOrOptions
       : maybeOptions;
 
-  const rawReferenceId = isObjectInput
-    ? enquiryOrReferenceId.referenceId
-    : enquiryOrReferenceId;
-  const rawLoanType = isObjectInput
-    ? enquiryOrReferenceId.loanType
-    : extraOptions?.loanType;
-  const rawCity = isObjectInput
-    ? enquiryOrReferenceId.city
-    : extraOptions?.city;
-  const rawDashboardUrl = isObjectInput
-    ? enquiryOrReferenceId.dashboardUrl ||
-      (typeof dashboardUrlOrOptions === "string" ? dashboardUrlOrOptions : "")
-    : typeof dashboardUrlOrOptions === "string"
-      ? dashboardUrlOrOptions
-      : extraOptions?.dashboardUrl;
+  const source = isObjectInput
+    ? enquiryOrReferenceId
+    : { referenceId: enquiryOrReferenceId, ...extraOptions };
 
-  const safeReferenceId = escapeTelegramHtml(
-    normalizeFieldText(rawReferenceId, "N/A")
+  const safeName = escapeTelegramHtml(
+    normalizeFieldText(source.name, "Not specified")
+  );
+  const safePhone = escapeTelegramHtml(
+    normalizeFieldText(source.mobile ?? source.phone, "Not specified")
   );
   const safeLoanType = escapeTelegramHtml(
-    normalizeFieldText(rawLoanType, DEFAULT_LOAN_TYPE)
+    normalizeFieldText(source.loanType, DEFAULT_LOAN_TYPE)
+  );
+  const safeAmount = escapeTelegramHtml(
+    formatInrAmount(source.amount ?? source.requestedAmount)
+  );
+  const safeIncome = escapeTelegramHtml(
+    formatInrAmount(source.income ?? source.monthlySalary ?? source.salary)
+  );
+  const safeEmi = escapeTelegramHtml(
+    formatInrAmount(source.emi ?? source.existingEmi)
   );
   const safeCity = escapeTelegramHtml(
-    normalizeFieldText(rawCity, "Not specified")
+    normalizeFieldText(source.city, "Not specified")
   );
-  const safeDashboardUrl = escapeTelegramHtml(
-    sanitizeDashboardUrl(rawDashboardUrl, getDashboardUrlForRole("dsa"))
+  const safeReferenceId = escapeTelegramHtml(
+    normalizeFieldText(source.referenceId, "N/A")
   );
 
   return [
@@ -103,21 +118,32 @@ export const buildNewLeadNotificationMessage = (
     "",
     "🆕 <b>NEW LOAN APPLICATION</b>",
     "",
-    "<b>📋 APPLICATION DETAILS</b>",
+    "<b>👤 CUSTOMER DETAILS</b>",
     "",
-    `▪️ Application ID: <code>${safeReferenceId}</code>`,
-    `▪️ Loan Type: ${safeLoanType}`,
-    `▪️ Location: ${safeCity}`,
-    "▪️ Status: 🟡 Pending Review",
+    `▪️ Name: ${safeName}`,
+    `▪️ Phone: ${safePhone}`,
     "",
     DIVIDER_LINE,
     "",
-    "<b>🔔 NEW LEAD RECEIVED</b>",
+    "<b>💰 LOAN INFORMATION</b>",
     "",
-    "A new customer loan enquiry has been submitted successfully.",
+    `▪️ Loan Type: ${safeLoanType}`,
+    `▪️ Requested Amount: ${safeAmount}`,
+    `▪️ Monthly Salary: ${safeIncome}`,
+    `▪️ Existing EMI: ${safeEmi}`,
     "",
-    "👉 <b>Open MUKTIVA Dashboard:</b>",
-    safeDashboardUrl,
+    DIVIDER_LINE,
+    "",
+    "<b>📍 LOCATION</b>",
+    "",
+    `▪️ ${safeCity}`,
+    "",
+    DIVIDER_LINE,
+    "",
+    "<b>📋 APPLICATION DETAILS</b>",
+    "",
+    `▪️ Application ID: <code>${safeReferenceId}</code>`,
+    "▪️ Status: 🟡 Pending Review",
     "",
     DIVIDER_LINE,
     "",
@@ -240,8 +266,7 @@ const deliverToAdmin = async (enquiry, admin) => {
     }
   }
 
-  const dashboardUrl = getDashboardUrlForRole(admin.role);
-  const messageText = buildNewLeadNotificationMessage(enquiry, dashboardUrl);
+  const messageText = buildNewLeadNotificationMessage(enquiry);
 
   let lastFailure = null;
   let attemptsMade = logRecord.attempts || 0;

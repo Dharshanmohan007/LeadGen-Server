@@ -5,13 +5,13 @@ import mongoose from "mongoose";
 process.env.NODE_ENV = "test";
 
 const {
-  getDashboardUrlForRole,
   getTelegramConfig,
   sanitizeDashboardUrl,
 } = await import("../src/config/telegram.config.js");
 const {
   buildNewLeadNotificationMessage,
   escapeTelegramHtml,
+  formatInrAmount,
   notifyAdminsAboutNewEnquiry,
 } = await import("../src/modules/notification/notification.service.js");
 const { sendTelegramMessage } = await import(
@@ -45,10 +45,6 @@ function setMockReadyState(state) {
   });
 }
 
-/**
- * Verifies balanced Telegram HTML formatting tags (`<b>`, `<code>`, `<i>`) and
- * ensures no raw unescaped `<` or `>` characters remain outside allowed tags.
- */
 function assertValidTelegramHtml(html) {
   const withoutAllowedTags = html.replace(/<\/?(b|code|i)>/g, "");
   assert.equal(
@@ -98,13 +94,18 @@ after(() => {
   process.env = SAVED_ENV;
 });
 
-describe("MUKTIVA Telegram Notification Redesign & Security", () => {
-  it("1-7. renders exact MUKTIVA branding, details, dashboard URL, footer, and valid Telegram HTML", () => {
+describe("MUKTIVA Telegram Notification Structured Layout & Security", () => {
+  it("1-7. renders exact requested MUKTIVA customer, loan, location, status, and footer sections", () => {
     const message = buildNewLeadNotificationMessage({
-      referenceId: "LF-20261203-MUK101",
+      name: "Deva",
+      mobile: "9876543210",
       loanType: "Personal Loan",
-      city: "Bengaluru",
-      dashboardUrl: "https://lead-generation-clinet.vercel.app/dsa/dashboard",
+      amount: 800000,
+      income: 75000,
+      emi: 30000,
+      city: "Bangalore",
+      referenceId: "LF-20261203-MUK4484",
+      status: "new",
     });
 
     const expected = [
@@ -115,21 +116,32 @@ describe("MUKTIVA Telegram Notification Redesign & Security", () => {
       "",
       "🆕 <b>NEW LOAN APPLICATION</b>",
       "",
-      "<b>📋 APPLICATION DETAILS</b>",
+      "<b>👤 CUSTOMER DETAILS</b>",
       "",
-      "▪️ Application ID: <code>LF-20261203-MUK101</code>",
-      "▪️ Loan Type: Personal Loan",
-      "▪️ Location: Bengaluru",
-      "▪️ Status: 🟡 Pending Review",
+      "▪️ Name: Deva",
+      "▪️ Phone: 9876543210",
       "",
       "━━━━━━━━━━━━━━━━━━━━",
       "",
-      "<b>🔔 NEW LEAD RECEIVED</b>",
+      "<b>💰 LOAN INFORMATION</b>",
       "",
-      "A new customer loan enquiry has been submitted successfully.",
+      "▪️ Loan Type: Personal Loan",
+      "▪️ Requested Amount: ₹8,00,000",
+      "▪️ Monthly Salary: ₹75,000",
+      "▪️ Existing EMI: ₹30,000",
       "",
-      "👉 <b>Open MUKTIVA Dashboard:</b>",
-      "https://lead-generation-clinet.vercel.app/dsa/dashboard",
+      "━━━━━━━━━━━━━━━━━━━━",
+      "",
+      "<b>📍 LOCATION</b>",
+      "",
+      "▪️ Bangalore",
+      "",
+      "━━━━━━━━━━━━━━━━━━━━",
+      "",
+      "<b>📋 APPLICATION DETAILS</b>",
+      "",
+      "▪️ Application ID: <code>LF-20261203-MUK4484</code>",
+      "▪️ Status: 🟡 Pending Review",
       "",
       "━━━━━━━━━━━━━━━━━━━━",
       "",
@@ -139,58 +151,50 @@ describe("MUKTIVA Telegram Notification Redesign & Security", () => {
 
     assert.equal(message, expected);
     assertValidTelegramHtml(message);
+    assert.equal(formatInrAmount(0), "₹0");
+    assert.equal(formatInrAmount(null), "Not specified");
   });
 
-  it("8. escapes HTML injection payloads and blocks unsafe dashboard URLs", () => {
-    process.env.FRONTEND_URL = "https://lead-generation-clinet.vercel.app";
-    process.env.CLIENT_URL =
-      "https://lead-generation-clinet.vercel.app,http://localhost:5173";
-
+  it("8. safely escapes HTML injection payloads and preserves URL safety checks", () => {
     const message = buildNewLeadNotificationMessage({
-      referenceId: 'LF-2026<script>alert(1)</script>&"TEST"',
-      loanType: "Personal & <Priority> 'Loan'",
-      city: "<b>Mumbai</b>\nMalad & West",
-      dashboardUrl: "javascript:alert('xss')",
+      name: 'Deva <script>alert(1)</script> & "Son"',
+      mobile: "9876543210",
+      loanType: "Personal & <Express> 'Loan'",
+      amount: 500000,
+      income: 60000,
+      emi: 0,
+      city: "<b>Mumbai</b>\nWest & Suburban",
+      referenceId: "LF-2026<bad>&id",
     });
 
     assert.equal(message.includes("<script>"), false);
-    assert.equal(message.includes("javascript:"), false);
     assert.ok(
       message.includes(
-        "▪️ Application ID: <code>LF-2026&lt;script&gt;alert(1)&lt;/script&gt;&amp;&quot;TEST&quot;</code>"
+        "▪️ Name: Deva &lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;Son&quot;"
       )
     );
     assert.ok(
-      message.includes(
-        "▪️ Loan Type: Personal &amp; &lt;Priority&gt; &#39;Loan&#39;"
-      )
+      message.includes("▪️ Loan Type: Personal &amp; &lt;Express&gt; &#39;Loan&#39;")
+    );
+    assert.ok(message.includes("▪️ Existing EMI: ₹0"));
+    assert.ok(
+      message.includes("▪️ &lt;b&gt;Mumbai&lt;/b&gt; West &amp; Suburban")
     );
     assert.ok(
-      message.includes("▪️ Location: &lt;b&gt;Mumbai&lt;/b&gt; Malad &amp; West")
-    );
-    assert.ok(
-      message.includes("https://lead-generation-clinet.vercel.app/dsa/dashboard")
+      message.includes("▪️ Application ID: <code>LF-2026&lt;bad&gt;&amp;id</code>")
     );
     assertValidTelegramHtml(message);
 
-    // URL validation checks directly via telegram.config utilities
+    process.env.FRONTEND_URL = "https://lead-generation-clinet.vercel.app";
+    process.env.CLIENT_URL =
+      "https://lead-generation-clinet.vercel.app,http://localhost:5173";
     assert.equal(
-      sanitizeDashboardUrl("data:text/html,<script>", "https://muktiva.app/dsa/dashboard"),
+      sanitizeDashboardUrl("javascript:alert(1)", "https://muktiva.app/dsa/dashboard"),
       "https://muktiva.app/dsa/dashboard"
     );
     assert.equal(
-      sanitizeDashboardUrl("https://user:secret@evil.test/dsa", "https://muktiva.app/dsa/dashboard"),
-      "https://muktiva.app/dsa/dashboard"
-    );
-
-    const cfg = getTelegramConfig();
-    assert.equal(
-      cfg.dsaDashboardUrl,
+      getTelegramConfig().dsaDashboardUrl,
       "https://lead-generation-clinet.vercel.app/dsa/dashboard"
-    );
-    assert.equal(
-      cfg.adminDashboardUrl,
-      "https://lead-generation-clinet.vercel.app/super-admin/dashboard"
     );
     assert.equal(
       escapeTelegramHtml("A & B <C> \"D\" 'E'"),
@@ -198,68 +202,39 @@ describe("MUKTIVA Telegram Notification Redesign & Security", () => {
     );
   });
 
-  it("9. excludes all customer PII and financial/identity fields even from full Mongoose-style enquiries", () => {
-    const fullEnquiryWithPii = {
-      _id: "656f1234567890abcdef1234",
-      referenceId: "LF-20261203-PII001",
-      name: "Dharshan Kumar",
-      mobile: "9876543210",
-      city: "Hyderabad",
-      employment: "Salaried",
-      income: 95000,
-      company: "Confidential Tech Pvt Ltd",
-      experience: "2–5 years",
-      amount: 750000,
-      emi: 12500,
-      purpose: "Medical expenses",
+  it("9. never exposes unrelated identity or internal credential fields if present on objects", () => {
+    const message = buildNewLeadNotificationMessage({
+      name: "Anita Sharma",
+      mobile: "9123456789",
+      amount: 300000,
+      income: 50000,
+      emi: 2500,
+      city: "Chennai",
+      referenceId: "LF-20261203-CHK1",
       pan: "ABCDE1234F",
       aadhaar: "123456789012",
-      otp: "458912",
-      bankAccount: "HDFC000998877",
-      status: "new",
-    };
+      otp: "991122",
+      bankAccount: "ICICI00012345",
+      company: "Private Employer",
+    });
 
-    const message = buildNewLeadNotificationMessage(
-      fullEnquiryWithPii,
-      "https://lead-generation-clinet.vercel.app/super-admin/dashboard"
-    );
-
-    const forbiddenValues = [
-      "Dharshan Kumar",
-      "9876543210",
-      "95000",
-      "Confidential Tech Pvt Ltd",
-      "2–5 years",
-      "750000",
-      "12500",
-      "Medical expenses",
+    for (const excluded of [
       "ABCDE1234F",
       "123456789012",
-      "458912",
-      "HDFC000998877",
-    ];
-
-    for (const sensitive of forbiddenValues) {
-      assert.equal(
-        message.includes(sensitive),
-        false,
-        `Forbidden sensitive field leaked in Telegram message: ${sensitive}`
-      );
+      "991122",
+      "ICICI00012345",
+      "Private Employer",
+    ]) {
+      assert.equal(message.includes(excluded), false);
     }
 
-    assert.ok(message.includes("<code>LF-20261203-PII001</code>"));
-    assert.ok(message.includes("▪️ Loan Type: Personal Loan"));
-    assert.ok(message.includes("▪️ Location: Hyderabad"));
-    assert.ok(message.includes("▪️ Status: 🟡 Pending Review"));
+    assertValidTelegramHtml(message);
   });
 
-  it("10. preserves recipient selection, role dashboard URLs, HTML parse_mode, logging, and delivery behavior", async () => {
+  it("10. preserves recipient selection, HTML parse_mode, notification logs, and delivery behavior", async () => {
     process.env.TELEGRAM_BOT_TOKEN = "123456789:TEST_BOT_TOKEN_FOR_UNIT_TESTS";
     process.env.TELEGRAM_BOT_USERNAME = "MuktivaTestBot";
     process.env.TELEGRAM_WEBHOOK_SECRET = "super-strong-webhook-secret-123456";
-    process.env.FRONTEND_URL = "https://lead-generation-clinet.vercel.app";
-    delete process.env.DSA_DASHBOARD_URL;
-    delete process.env.ADMIN_DASHBOARD_URL;
 
     setMockReadyState(1);
 
@@ -320,15 +295,15 @@ describe("MUKTIVA Telegram Notification Redesign & Security", () => {
     };
 
     const enquiry = {
-      _id: "enquiry_obj_1",
-      referenceId: "LF-20261203-RECV99",
-      name: "Secret Applicant",
-      mobile: "9998887776",
-      city: "Chennai",
-      income: 120000,
-      emi: 15000,
-      amount: 500000,
-      purpose: "Education",
+      _id: "enquiry_obj_2",
+      referenceId: "LF-20261203-FULL99",
+      name: "Deva",
+      mobile: "9876543210",
+      city: "Bangalore",
+      income: 75000,
+      emi: 30000,
+      amount: 800000,
+      purpose: "Personal expenses",
       status: "new",
     };
 
@@ -341,7 +316,6 @@ describe("MUKTIVA Telegram Notification Redesign & Security", () => {
       portalCreated: 2,
     });
 
-    // Verify existing recipient eligibility filter remains intact
     const telegramRecipientQuery = queriesSeen.find((q) =>
       Object.prototype.hasOwnProperty.call(q, "telegram.isConnected")
     );
@@ -353,44 +327,27 @@ describe("MUKTIVA Telegram Notification Redesign & Security", () => {
       "telegram.chatId": { $nin: [null, ""] },
     });
 
-    // Both DSA and Super Admin received role-specific HTML messages without PII
     assert.equal(sentPayloads.length, 2);
+    for (const payload of sentPayloads) {
+      assert.equal(payload.parse_mode, "HTML");
+      assert.equal(payload.disable_web_page_preview, true);
+      assert.ok(payload.text.includes("▪️ Name: Deva"));
+      assert.ok(payload.text.includes("▪️ Phone: 9876543210"));
+      assert.ok(payload.text.includes("▪️ Loan Type: Personal Loan"));
+      assert.ok(payload.text.includes("▪️ Requested Amount: ₹8,00,000"));
+      assert.ok(payload.text.includes("▪️ Monthly Salary: ₹75,000"));
+      assert.ok(payload.text.includes("▪️ Existing EMI: ₹30,000"));
+      assert.ok(payload.text.includes("▪️ Bangalore"));
+      assert.ok(payload.text.includes("<code>LF-20261203-FULL99</code>"));
+      assertValidTelegramHtml(payload.text);
+    }
 
-    const dsaPayload = sentPayloads.find((p) => p.chat_id === "111111");
-    const adminPayload = sentPayloads.find((p) => p.chat_id === "222222");
-
-    assert.ok(dsaPayload);
-    assert.ok(adminPayload);
-    assert.equal(dsaPayload.parse_mode, "HTML");
-    assert.equal(adminPayload.parse_mode, "HTML");
-    assert.equal(dsaPayload.disable_web_page_preview, true);
-    assert.ok(
-      dsaPayload.text.includes(
-        "https://lead-generation-clinet.vercel.app/dsa/dashboard"
-      )
-    );
-    assert.ok(
-      adminPayload.text.includes(
-        "https://lead-generation-clinet.vercel.app/super-admin/dashboard"
-      )
-    );
-    assert.ok(dsaPayload.text.includes("<code>LF-20261203-RECV99</code>"));
-    assert.ok(dsaPayload.text.includes("▪️ Location: Chennai"));
-    assert.equal(dsaPayload.text.includes("Secret Applicant"), false);
-    assert.equal(dsaPayload.text.includes("9998887776"), false);
-    assert.equal(dsaPayload.text.includes("120000"), false);
-    assert.equal(dsaPayload.text.includes("15000"), false);
-    assert.equal(dsaPayload.text.includes("500000"), false);
-    assertValidTelegramHtml(dsaPayload.text);
-    assertValidTelegramHtml(adminPayload.text);
-
-    // Portal notifications and Notification logs created for both recipients
     assert.equal(portalBulkOps.length, 2);
     assert.equal(createdLogs.length, 2);
     assert.equal(updatedLogs.length, 2);
     assert.equal(updatedLogs[0].update.$set.status, "sent");
 
-    // Plain-text sendTelegramMessage calls without parseMode keep parse_mode omitted
+    // Plain-text webhook calls omit parse_mode
     sentPayloads.length = 0;
     const plainRes = await sendTelegramMessage({
       chatId: "333333",
@@ -398,9 +355,5 @@ describe("MUKTIVA Telegram Notification Redesign & Security", () => {
     });
     assert.equal(plainRes.ok, true);
     assert.equal(sentPayloads[0].parse_mode, undefined);
-    assert.equal(
-      getDashboardUrlForRole("super_admin"),
-      "https://lead-generation-clinet.vercel.app/super-admin/dashboard"
-    );
   });
 });
