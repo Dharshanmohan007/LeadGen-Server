@@ -52,7 +52,11 @@ export const validateWebhookSecret = (providedHeader) => {
  * Sends a private Telegram message using the official Bot API `sendMessage`
  * endpoint and classifies failures into permanent vs retryable errors.
  */
-export const sendTelegramMessage = async ({ chatId, text }) => {
+export const sendTelegramMessage = async ({
+  chatId,
+  text,
+  parseMode = null,
+}) => {
   if (!isTelegramConfigured()) {
     return {
       ok: false,
@@ -65,16 +69,21 @@ export const sendTelegramMessage = async ({ chatId, text }) => {
   const { apiBaseUrl } = getTelegramConfig();
 
   try {
+    const payload = {
+      chat_id: String(chatId),
+      text,
+      disable_web_page_preview: true,
+    };
+    if (parseMode) {
+      payload.parse_mode = parseMode;
+    }
+
     const response = await fetch(`${apiBaseUrl}/sendMessage`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        chat_id: String(chatId),
-        text,
-        disable_web_page_preview: true,
-      }),
+      body: JSON.stringify(payload),
       signal: AbortSignal.timeout(TELEGRAM_REQUEST_TIMEOUT_MS),
     });
 

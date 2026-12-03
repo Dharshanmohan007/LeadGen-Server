@@ -3,6 +3,7 @@ import { isStrictObjectId } from "../../middleware/validate.middleware.js";
 import {
   getDashboardUrlForRole,
   isTelegramConfigured,
+  sanitizeDashboardUrl,
   warnIfTelegramUnconfigured,
 } from "../../config/telegram.config.js";
 import Notification from "../../models/notification.model.js";
@@ -24,27 +25,106 @@ const SOURCE_LABELS = {
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const DIVIDER_LINE = "━━━━━━━━━━━━━━━━━━━━";
+const DEFAULT_LOAN_TYPE = "Personal Loan";
+
 /**
- * Builds the sanitized Telegram alert text for a newly saved enquiry.
- * Strictly excludes customer PII (name, mobile, income, employment details).
+ * Escapes dynamic text for safe rendering under Telegram HTML parse mode
+ * (`<b>`, `<code>`, `<i>`), neutralizing injection and entity parse failures.
  */
-export const buildNewLeadNotificationMessage = (referenceId, dashboardUrl) =>
-  [
-    "🔔 LoanFlow - New Lead Alert!",
+export const escapeTelegramHtml = (value) =>
+  String(value ?? "")
+    .replace(/[\r\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+const normalizeFieldText = (value, fallback) => {
+  if (typeof value !== "string" && typeof value !== "number") {
+    return fallback;
+  }
+  const cleaned = String(value).replace(/[\r\n]+/g, " ").trim();
+  return cleaned || fallback;
+};
+
+/**
+ * Builds the MUKTIVA-branded, PII-free Telegram HTML alert for a new enquiry.
+ * Never includes applicant name, mobile number, income, EMI, or identity data.
+ */
+export const buildNewLeadNotificationMessage = (
+  enquiryOrReferenceId,
+  dashboardUrlOrOptions,
+  maybeOptions = {}
+) => {
+  const isObjectInput =
+    Boolean(enquiryOrReferenceId) && typeof enquiryOrReferenceId === "object";
+
+  const extraOptions =
+    typeof dashboardUrlOrOptions === "object" && dashboardUrlOrOptions !== null
+      ? dashboardUrlOrOptions
+      : maybeOptions;
+
+  const rawReferenceId = isObjectInput
+    ? enquiryOrReferenceId.referenceId
+    : enquiryOrReferenceId;
+  const rawLoanType = isObjectInput
+    ? enquiryOrReferenceId.loanType
+    : extraOptions?.loanType;
+  const rawCity = isObjectInput
+    ? enquiryOrReferenceId.city
+    : extraOptions?.city;
+  const rawDashboardUrl = isObjectInput
+    ? enquiryOrReferenceId.dashboardUrl ||
+      (typeof dashboardUrlOrOptions === "string" ? dashboardUrlOrOptions : "")
+    : typeof dashboardUrlOrOptions === "string"
+      ? dashboardUrlOrOptions
+      : extraOptions?.dashboardUrl;
+
+  const safeReferenceId = escapeTelegramHtml(
+    normalizeFieldText(rawReferenceId, "N/A")
+  );
+  const safeLoanType = escapeTelegramHtml(
+    normalizeFieldText(rawLoanType, DEFAULT_LOAN_TYPE)
+  );
+  const safeCity = escapeTelegramHtml(
+    normalizeFieldText(rawCity, "Not specified")
+  );
+  const safeDashboardUrl = escapeTelegramHtml(
+    sanitizeDashboardUrl(rawDashboardUrl, getDashboardUrlForRole("dsa"))
+  );
+
+  return [
+    "🏦 <b>MUKTIVA</b>",
+    "<code>LEAD MANAGEMENT SYSTEM</code>",
     "",
-    "Hey! You received a new lead.",
+    DIVIDER_LINE,
     "",
-    `Reference ID: ${referenceId}`,
+    "🆕 <b>NEW LOAN APPLICATION</b>",
     "",
-    "A new customer enquiry has been submitted successfully.",
+    "<b>📋 APPLICATION DETAILS</b>",
     "",
-    "Please visit your LoanFlow dashboard and view the new lead.",
+    `▪️ Application ID: <code>${safeReferenceId}</code>`,
+    `▪️ Loan Type: ${safeLoanType}`,
+    `▪️ Location: ${safeCity}`,
+    "▪️ Status: 🟡 Pending Review",
     "",
-    "👉 Open Dashboard:",
-    dashboardUrl,
+    DIVIDER_LINE,
     "",
-    "- LoanFlow Notifications",
+    "<b>🔔 NEW LEAD RECEIVED</b>",
+    "",
+    "A new customer loan enquiry has been submitted successfully.",
+    "",
+    "👉 <b>Open MUKTIVA Dashboard:</b>",
+    safeDashboardUrl,
+    "",
+    DIVIDER_LINE,
+    "",
+    "<i>Muktiva Lead Management System</i>",
+    "<i>Because Every Lead Matters.</i>",
   ].join("\n");
+};
 
 /**
  * Creates in-app portal notification records (`PortalNotification`) for every
@@ -161,10 +241,7 @@ const deliverToAdmin = async (enquiry, admin) => {
   }
 
   const dashboardUrl = getDashboardUrlForRole(admin.role);
-  const messageText = buildNewLeadNotificationMessage(
-    enquiry.referenceId,
-    dashboardUrl
-  );
+  const messageText = buildNewLeadNotificationMessage(enquiry, dashboardUrl);
 
   let lastFailure = null;
   let attemptsMade = logRecord.attempts || 0;
@@ -174,6 +251,7 @@ const deliverToAdmin = async (enquiry, admin) => {
     const result = await sendTelegramMessage({
       chatId,
       text: messageText,
+      parseMode: "HTML",
     });
 
     if (result.ok) {

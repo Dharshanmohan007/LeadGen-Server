@@ -8,24 +8,85 @@
  */
 
 const TELEGRAM_API_BASE = "https://api.telegram.org";
+const DEFAULT_FRONTEND_ORIGIN = "http://localhost:5173";
+
+/**
+ * Validates and normalizes an external/dashboard http(s) URL for safe use in
+ * notifications, rejecting non-HTTP schemes, embedded credentials, and HTML characters.
+ */
+export const sanitizeDashboardUrl = (rawUrl, fallbackUrl = `${DEFAULT_FRONTEND_ORIGIN}/dsa/dashboard`) => {
+  const candidates = [rawUrl, fallbackUrl, `${DEFAULT_FRONTEND_ORIGIN}/dsa/dashboard`];
+
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string") continue;
+    const trimmed = candidate.trim();
+    if (!trimmed || /[<>"'\s]/.test(trimmed)) continue;
+
+    try {
+      const parsed = new URL(trimmed);
+      if (
+        (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+        parsed.host &&
+        !parsed.username &&
+        !parsed.password
+      ) {
+        return parsed.toString().replace(/\/+$/, "");
+      }
+    } catch {
+      // Try next fallback candidate
+    }
+  }
+
+  return `${DEFAULT_FRONTEND_ORIGIN}/dsa/dashboard`;
+};
+
+const resolveSafeFrontendBaseUrl = (rawOriginList) => {
+  if (typeof rawOriginList !== "string") return DEFAULT_FRONTEND_ORIGIN;
+
+  const entries = rawOriginList
+    .split(",")
+    .map((entry) => entry.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+
+  for (const entry of entries) {
+    if (/[<>"'\s]/.test(entry)) continue;
+    try {
+      const parsed = new URL(entry);
+      if (
+        (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+        parsed.host &&
+        !parsed.username &&
+        !parsed.password
+      ) {
+        return parsed.origin;
+      }
+    } catch {
+      // Skip invalid entries
+    }
+  }
+
+  return DEFAULT_FRONTEND_ORIGIN;
+};
 
 export const getTelegramConfig = () => {
   const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim() || "";
   const botUsername = process.env.TELEGRAM_BOT_USERNAME?.trim().replace(/^@/, "") || "";
   const webhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim() || "";
-  const frontendUrl = (
-    process.env.FRONTEND_URL ||
-    process.env.CLIENT_URL ||
-    "http://localhost:5173"
-  )
-    .trim()
-    .replace(/\/+$/, "");
+  const frontendUrl = resolveSafeFrontendBaseUrl(
+    process.env.FRONTEND_URL || process.env.CLIENT_URL || DEFAULT_FRONTEND_ORIGIN
+  );
 
-  const dsaDashboardUrl =
-    process.env.DSA_DASHBOARD_URL?.trim() || `${frontendUrl}/dsa/dashboard`;
-  const adminDashboardUrl =
-    process.env.ADMIN_DASHBOARD_URL?.trim() ||
-    `${frontendUrl}/super-admin/dashboard`;
+  const dsaFallback = `${frontendUrl}/dsa/dashboard`;
+  const adminFallback = `${frontendUrl}/super-admin/dashboard`;
+
+  const dsaDashboardUrl = sanitizeDashboardUrl(
+    process.env.DSA_DASHBOARD_URL,
+    dsaFallback
+  );
+  const adminDashboardUrl = sanitizeDashboardUrl(
+    process.env.ADMIN_DASHBOARD_URL,
+    adminFallback
+  );
 
   return {
     botToken,
