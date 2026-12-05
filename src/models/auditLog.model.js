@@ -22,6 +22,7 @@ export const AUDIT_EVENT_TYPES = [
   "account.dsa_deactivated",
   "account.dsa_status_updated",
   "account.dsa_profile_updated",
+  "account.telegram_group_updated",
   // Access-control & security protections
   "security.unauthorized_access",
   "security.forbidden_role_access",

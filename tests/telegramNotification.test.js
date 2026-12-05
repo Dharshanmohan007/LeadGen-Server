@@ -23,6 +23,9 @@ const { default: Notification } = await import(
 const { default: PortalNotification } = await import(
   "../src/models/portalNotification.model.js"
 );
+const { default: TelegramGroup } = await import(
+  "../src/models/telegramGroup.model.js"
+);
 const { default: User } = await import("../src/models/user.model.js");
 
 const SAVED_ENV = { ...process.env };
@@ -33,6 +36,7 @@ const ORIGINAL_READY_STATE_DESCRIPTOR = Object.getOwnPropertyDescriptor(
 );
 
 const ORIGINAL_USER_FIND = User.find;
+const ORIGINAL_GROUP_FIND = TelegramGroup.find;
 const ORIGINAL_NOTIFICATION_FIND_ONE = Notification.findOne;
 const ORIGINAL_NOTIFICATION_CREATE = Notification.create;
 const ORIGINAL_NOTIFICATION_UPDATE = Notification.findByIdAndUpdate;
@@ -76,6 +80,7 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.fetch = ORIGINAL_FETCH;
   User.find = ORIGINAL_USER_FIND;
+  TelegramGroup.find = ORIGINAL_GROUP_FIND;
   Notification.findOne = ORIGINAL_NOTIFICATION_FIND_ONE;
   Notification.create = ORIGINAL_NOTIFICATION_CREATE;
   Notification.findByIdAndUpdate = ORIGINAL_NOTIFICATION_UPDATE;
@@ -264,6 +269,10 @@ describe("MUKTIVA Telegram Notification Structured Layout & Security", () => {
       };
     };
 
+    TelegramGroup.find = () => ({
+      select: async () => [],
+    });
+
     PortalNotification.bulkWrite = async (operations) => {
       portalBulkOps.push(...operations);
       return { upsertedCount: operations.length };
@@ -314,6 +323,9 @@ describe("MUKTIVA Telegram Notification Structured Layout & Security", () => {
       failed: 0,
       skipped: 0,
       portalCreated: 2,
+      groupSent: 0,
+      groupFailed: 0,
+      groupSkipped: 0,
     });
 
     const telegramRecipientQuery = queriesSeen.find((q) =>

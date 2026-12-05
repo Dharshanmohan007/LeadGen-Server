@@ -23,6 +23,10 @@ import {
   listLoginHistoryQuerySchema,
 } from "../audit/audit.validator.js";
 import { sanitizeUserForClient } from "../auth/auth.service.js";
+import {
+  listTelegramGroupsForSuperAdmin,
+  updateTelegramGroupStatusBySuperAdmin,
+} from "../telegram/telegram.service.js";
 
 const router = express.Router();
 
@@ -54,6 +58,26 @@ const updateAdminStatusSchema = z.object({
     error: "Status must be pending, active, or inactive.",
   }),
 });
+
+const listTelegramGroupsQuerySchema = z
+  .object({
+    status: z
+      .enum(["", "all", "pending", "active", "disabled", "removed"], {
+        error: "status must be pending, active, disabled, removed, or all.",
+      })
+      .optional()
+      .default(""),
+  })
+  .strict();
+
+const updateTelegramGroupStatusSchema = z
+  .object({
+    status: z.enum(["active", "disabled", "removed"], {
+      error: "Status must be active, disabled, or removed.",
+    }),
+    notificationsEnabled: z.boolean().optional(),
+  })
+  .strict();
 
 router.use(
   protectedUnauthIpLimiter,
@@ -242,6 +266,70 @@ router.get(
     return res.status(200).json({
       success: true,
       data,
+    });
+  }
+);
+
+/**
+ * GET /api/super-admin/telegram-groups
+ * Lists dynamically registered Telegram groups for Super Admin approval/management.
+ */
+router.get(
+  "/telegram-groups",
+  validateQuery(listTelegramGroupsQuerySchema),
+  async (req, res) => {
+    const query = req.validatedQuery || {};
+    const data = await listTelegramGroupsForSuperAdmin({
+      status: query.status || "all",
+    });
+
+    return res.status(200).json({
+      success: true,
+      data,
+    });
+  }
+);
+
+/**
+ * PATCH /api/super-admin/telegram-groups/:id/status
+ * Authorizes (`active`), disables, or removes a discovered Telegram group.
+ */
+router.patch(
+  "/telegram-groups/:id/status",
+  validateParams(adminIdParamSchema),
+  validateBody(updateTelegramGroupStatusSchema),
+  async (req, res) => {
+    const { id: groupId } = req.validatedParams || req.params;
+    const { status, notificationsEnabled } = req.validatedBody || req.body;
+    const actorId = req.user?._id || req.user?.id;
+
+    const result = await updateTelegramGroupStatusBySuperAdmin({
+      groupId,
+      status,
+      notificationsEnabled,
+      actorUserId: actorId,
+    });
+
+    await recordAuditEvent({
+      eventType: "account.telegram_group_updated",
+      category: "account",
+      actorUserId: actorId,
+      actorRole: "super_admin",
+      action: "telegram_group_updated",
+      outcome: "success",
+      requestContext: extractRequestAuditContext(req),
+      metadata: {
+        groupId: String(groupId),
+        fromStatus: result.previousStatus,
+        toStatus: result.group?.status,
+        notificationsEnabled: result.group?.notificationsEnabled,
+      },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Telegram group status updated to ${status}.`,
+      data: { group: result.group },
     });
   }
 );

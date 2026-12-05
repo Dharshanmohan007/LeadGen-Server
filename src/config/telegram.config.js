@@ -10,6 +10,11 @@
 const TELEGRAM_API_BASE = "https://api.telegram.org";
 const DEFAULT_FRONTEND_ORIGIN = "http://localhost:5173";
 
+export const TELEGRAM_ALLOWED_UPDATES = Object.freeze([
+  "message",
+  "my_chat_member",
+]);
+
 /**
  * Validates and normalizes an external/dashboard http(s) URL for safe use in
  * notifications, rejecting non-HTTP schemes, embedded credentials, and HTML characters.
