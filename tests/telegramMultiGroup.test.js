@@ -37,16 +37,18 @@ const { default: TelegramGroupNotification } = await import(
 const { default: TelegramLinkToken } = await import(
   "../src/models/telegramLinkToken.model.js"
 );
+const { default: TelegramWebhookUpdate } = await import(
+  "../src/models/telegramWebhookUpdate.model.js"
+);
 const { default: User } = await import("../src/models/user.model.js");
 const { notifyAdminsAboutNewEnquiry } = await import(
   "../src/modules/notification/notification.service.js"
 );
-const { processWebhookUpdate } = await import(
-  "../src/modules/telegram/telegram.service.js"
-);
-const { hashLinkingToken } = await import(
-  "../src/modules/telegram/telegram.service.js"
-);
+const {
+  classifyTelegramApiFailure,
+  hashLinkingToken,
+  processWebhookUpdate,
+} = await import("../src/modules/telegram/telegram.service.js");
 const { hashSessionToken } = await import(
   "../src/middleware/auth.middleware.js"
 );
@@ -71,14 +73,21 @@ const ORIGINAL_METHODS = {
   GroupCreate: TelegramGroup.create,
   GroupFindOneAndUpdate: TelegramGroup.findOneAndUpdate,
   GroupFindByIdAndUpdate: TelegramGroup.findByIdAndUpdate,
+  GroupNotifFind: TelegramGroupNotification.find,
   GroupNotifFindOne: TelegramGroupNotification.findOne,
   GroupNotifCreate: TelegramGroupNotification.create,
   GroupNotifFindByIdAndUpdate: TelegramGroupNotification.findByIdAndUpdate,
+  GroupNotifAggregate: TelegramGroupNotification.aggregate,
   NotifFindOne: Notification.findOne,
   NotifCreate: Notification.create,
   NotifFindByIdAndUpdate: Notification.findByIdAndUpdate,
   PortalBulkWrite: PortalNotification.bulkWrite,
   LinkTokenFindOneAndUpdate: TelegramLinkToken.findOneAndUpdate,
+  WebhookUpdateCreateIndexes: TelegramWebhookUpdate.createIndexes,
+  WebhookUpdateCreate: TelegramWebhookUpdate.create,
+  WebhookUpdateFindOne: TelegramWebhookUpdate.findOne,
+  WebhookUpdateFindOneAndUpdate: TelegramWebhookUpdate.findOneAndUpdate,
+  WebhookUpdateUpdateOne: TelegramWebhookUpdate.updateOne,
 };
 
 function setMockReadyState(state) {
@@ -160,6 +169,29 @@ function matchesFilter(doc, filter = {}) {
   return true;
 }
 
+const matchesWebhookUpdateFilter = (doc, filter = {}) => {
+  if (!doc || doc.updateId !== filter.updateId) return false;
+  if (filter.status && doc.status !== filter.status) return false;
+  if (filter.leaseOwner && doc.leaseOwner !== filter.leaseOwner) return false;
+
+  if (filter.$or) {
+    return filter.$or.some((condition) => {
+      if (condition.status === "failed") return doc.status === "failed";
+      if (condition.status === "processing") {
+        const leaseLimit = condition.leaseExpiresAt?.$lte;
+        return (
+          doc.status === "processing" &&
+          doc.leaseExpiresAt instanceof Date &&
+          doc.leaseExpiresAt <= leaseLimit
+        );
+      }
+      return false;
+    });
+  }
+
+  return true;
+};
+
 function makeChain(itemsPromiseOrArray) {
   let result = itemsPromiseOrArray;
   return {
@@ -171,6 +203,12 @@ function makeChain(itemsPromiseOrArray) {
         result = [...result].sort(
           (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
         );
+      }
+      return this;
+    },
+    limit(count) {
+      if (Array.isArray(result) && Number.isFinite(count) && count >= 0) {
+        result = result.slice(0, count);
       }
       return this;
     },
@@ -268,6 +306,7 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
       portalNotifications: [],
       linkTokens: [],
       auditLogs: [],
+      webhookUpdates: [],
     };
 
     // Stub Mongoose models in memory cleanly
@@ -349,8 +388,18 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
       return target;
     };
 
+    TelegramGroupNotification.find = (filter = {}) =>
+      makeChain(state.groupDeliveries.filter((d) => matchesFilter(d, filter)));
     TelegramGroupNotification.findOne = async (filter = {}) =>
       state.groupDeliveries.find((d) => matchesFilter(d, filter)) || null;
+    TelegramGroupNotification.aggregate = async () => {
+      const counts = new Map();
+      for (const item of state.groupDeliveries) {
+        const key = item.status || "unknown";
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+      return Array.from(counts.entries()).map(([_id, count]) => ({ _id, count }));
+    };
     TelegramGroupNotification.create = async (doc) => {
       if (
         state.groupDeliveries.some(
@@ -407,6 +456,42 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
       if (!found) return null;
       if (update.$set) Object.assign(found, update.$set);
       return found;
+    };
+
+    TelegramWebhookUpdate.createIndexes = async () => [];
+    TelegramWebhookUpdate.create = async (doc) => {
+      if (state.webhookUpdates.some((entry) => entry.updateId === doc.updateId)) {
+        const duplicateError = new Error("E11000 duplicate updateId");
+        duplicateError.code = 11000;
+        throw duplicateError;
+      }
+      const created = { _id: new mongoose.Types.ObjectId(), ...doc };
+      state.webhookUpdates.push(created);
+      return created;
+    };
+    TelegramWebhookUpdate.findOne = async (filter = {}) =>
+      state.webhookUpdates.find((entry) => entry.updateId === filter.updateId) || null;
+    TelegramWebhookUpdate.findOneAndUpdate = async (filter = {}, update = {}) => {
+      const found = state.webhookUpdates.find((entry) =>
+        matchesWebhookUpdateFilter(entry, filter)
+      );
+      if (!found) return null;
+      if (update.$set) Object.assign(found, update.$set);
+      for (const [field, increment] of Object.entries(update.$inc || {})) {
+        found[field] = (found[field] || 0) + increment;
+      }
+      for (const field of Object.keys(update.$unset || {})) {
+        delete found[field];
+      }
+      return found;
+    };
+    TelegramWebhookUpdate.updateOne = async (filter = {}, update = {}) => {
+      const found = state.webhookUpdates.find((entry) =>
+        matchesWebhookUpdateFilter(entry, filter)
+      );
+      if (!found) return { matchedCount: 0, modifiedCount: 0 };
+      if (update.$set) Object.assign(found, update.$set);
+      return { matchedCount: 1, modifiedCount: 1 };
     };
 
     telegramCalls = [];
@@ -474,16 +559,24 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
     TelegramGroup.create = ORIGINAL_METHODS.GroupCreate;
     TelegramGroup.findOneAndUpdate = ORIGINAL_METHODS.GroupFindOneAndUpdate;
     TelegramGroup.findByIdAndUpdate = ORIGINAL_METHODS.GroupFindByIdAndUpdate;
+    TelegramGroupNotification.find = ORIGINAL_METHODS.GroupNotifFind;
     TelegramGroupNotification.findOne = ORIGINAL_METHODS.GroupNotifFindOne;
     TelegramGroupNotification.create = ORIGINAL_METHODS.GroupNotifCreate;
     TelegramGroupNotification.findByIdAndUpdate =
       ORIGINAL_METHODS.GroupNotifFindByIdAndUpdate;
+    TelegramGroupNotification.aggregate = ORIGINAL_METHODS.GroupNotifAggregate;
     Notification.findOne = ORIGINAL_METHODS.NotifFindOne;
     Notification.create = ORIGINAL_METHODS.NotifCreate;
     Notification.findByIdAndUpdate = ORIGINAL_METHODS.NotifFindByIdAndUpdate;
     PortalNotification.bulkWrite = ORIGINAL_METHODS.PortalBulkWrite;
     TelegramLinkToken.findOneAndUpdate =
       ORIGINAL_METHODS.LinkTokenFindOneAndUpdate;
+    TelegramWebhookUpdate.createIndexes = ORIGINAL_METHODS.WebhookUpdateCreateIndexes;
+    TelegramWebhookUpdate.create = ORIGINAL_METHODS.WebhookUpdateCreate;
+    TelegramWebhookUpdate.findOne = ORIGINAL_METHODS.WebhookUpdateFindOne;
+    TelegramWebhookUpdate.findOneAndUpdate =
+      ORIGINAL_METHODS.WebhookUpdateFindOneAndUpdate;
+    TelegramWebhookUpdate.updateOne = ORIGINAL_METHODS.WebhookUpdateUpdateOne;
 
     if (ORIGINAL_READY_STATE_DESCRIPTOR) {
       Object.defineProperty(
@@ -526,6 +619,21 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
 
     // 6. Duplicate my_chat_member event does not create a second record
     await processWebhookUpdate({
+      update_id: 1001,
+      my_chat_member: {
+        chat: {
+          id: -1001122334455,
+          title: "MUKTIVA Sales & <Partner> Team",
+          type: "supergroup",
+        },
+        from: { id: 7777, username: "team_lead" },
+        new_chat_member: { status: "member" },
+      },
+    });
+    assert.equal(state.groups.length, 1);
+    assert.equal(state.groups[0].status, "pending");
+
+    await processWebhookUpdate({
       update_id: 1002,
       my_chat_member: {
         chat: {
@@ -539,6 +647,21 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
     });
     assert.equal(state.groups.length, 1);
     assert.equal(state.groups[0].status, "pending");
+
+    await processWebhookUpdate({
+      update_id: 1003,
+      my_chat_member: {
+        chat: {
+          id: -1001122334455,
+          title: "MUKTIVA Sales & <Partner> Team",
+          type: "supergroup",
+        },
+        from: { id: 7777, username: "team_lead" },
+        new_chat_member: { status: "restricted", is_member: false },
+      },
+    });
+    assert.equal(state.groups[0].status, "removed");
+    assert.equal(state.groups[0].notificationsEnabled, false);
 
     // 7. Validate Mongoose model definitions & unique indexes
     const doc = new TelegramGroup({
@@ -588,6 +711,14 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
   });
 
   it("3, 4, 5, 16 & 17. enforces webhook secret, rejects unauthorized /register, supports Super Admin fallback approval, and escapes HTML", async () => {
+    const missingSecretRes = await fetch(`${baseUrl}/api/telegram/webhook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ update_id: 2000 }),
+    });
+    assert.equal(missingSecretRes.status, 401);
+    assert.equal(state.groups.length, 0);
+
     // 16. Reject missing or wrong webhook secret (never reaches group logic)
     const badSecretRes = await fetch(`${baseUrl}/api/telegram/webhook`, {
       method: "POST",
@@ -605,6 +736,24 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
       }),
     });
     assert.equal(badSecretRes.status, 401);
+    assert.equal(state.groups.length, 0);
+
+    const malformedUpdateRes = await fetch(`${baseUrl}/api/telegram/webhook`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Telegram-Bot-Api-Secret-Token": process.env.TELEGRAM_WEBHOOK_SECRET,
+      },
+      body: "null",
+    });
+    assert.equal(malformedUpdateRes.status, 400);
+    assert.equal(state.groups.length, 0);
+
+    const unsupportedUpdate = await processWebhookUpdate({
+      update_id: 2000,
+      channel_post: { text: "/register" },
+    });
+    assert.equal(unsupportedUpdate.handled, false);
     assert.equal(state.groups.length, 0);
 
     // 5. Regular non-admin group member tries /register -> REJECTED
@@ -698,6 +847,25 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
     assert.equal(pendingGroup.status, "pending");
     assert.equal(pendingGroup.notificationsEnabled, false);
 
+    const unauthenticatedGroupList = await fetch(
+      `${baseUrl}/api/super-admin/telegram-groups?status=pending`
+    );
+    assert.equal(unauthenticatedGroupList.status, 401);
+    const dsaGroupList = await fetch(
+      `${baseUrl}/api/super-admin/telegram-groups?status=pending`,
+      { headers: { Cookie: `muktiva_session=${state.ids.dsaToken}` } }
+    );
+    assert.equal(dsaGroupList.status, 403);
+    const superAdminGroupList = await fetch(
+      `${baseUrl}/api/super-admin/telegram-groups?status=pending`,
+      { headers: { Cookie: `muktiva_session=${state.ids.superAdminToken}` } }
+    );
+    assert.equal(superAdminGroupList.status, 200);
+    const groupListBody = await superAdminGroupList.json();
+    assert.ok(
+      groupListBody.data.items.some((item) => String(item.id) === String(pendingGroup._id))
+    );
+
     // DSA cannot approve groups via Super Admin route (403)
     const dsaApproveRes = await fetch(
       `${baseUrl}/api/super-admin/telegram-groups/${pendingGroup._id}/status`,
@@ -730,6 +898,8 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
     assert.equal(superApproveRes.status, 200);
     assert.equal(pendingGroup.status, "active");
     assert.equal(pendingGroup.notificationsEnabled, true);
+    assert.equal(String(pendingGroup.approvedBy), String(state.ids.superAdminId));
+    assert.ok(pendingGroup.approvedAt instanceof Date);
     assert.ok(
       state.auditLogs.some(
         (a) => a.eventType === "account.telegram_group_updated" && a.outcome === "success"
@@ -737,7 +907,7 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
     );
 
     // `/status` & `/help` work cleanly
-    await processWebhookUpdate({
+    const statusCommandResult = await processWebhookUpdate({
       update_id: 2007,
       message: {
         chat: { id: -1009990003, type: "supergroup", title: "Restricted Admin List Group" },
@@ -745,6 +915,13 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
         text: "/status",
       },
     });
+    assert.equal(statusCommandResult.status, "active");
+    const statusMessage = telegramCalls
+      .filter((call) => call.url.endsWith("/sendMessage"))
+      .find((call) => call.body.text.includes("MUKTIVA Group Status"));
+    assert.ok(statusMessage);
+    assert.ok(statusMessage.body.text.includes("Registration: 🟢 Active"));
+    assert.ok(statusMessage.body.text.includes("Lead Alerts: Enabled"));
     await processWebhookUpdate({
       update_id: 2008,
       message: {
@@ -755,6 +932,158 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
     });
     const lastSent = telegramCalls.filter((c) => c.url.endsWith("/sendMessage")).pop();
     assert.ok(lastSent.body.text.includes("MUKTIVA Group Commands"));
+
+    const invalidGroupId = await fetch(
+      `${baseUrl}/api/super-admin/telegram-groups/not-an-id/status`,
+      {
+        method: "PATCH",
+        headers: {
+          Origin: "https://lead-generation-clinet.vercel.app",
+          "Content-Type": "application/json",
+          Cookie: `muktiva_session=${state.ids.superAdminToken}`,
+        },
+        body: JSON.stringify({ status: "disabled" }),
+      }
+    );
+    assert.equal(invalidGroupId.status, 400);
+
+    const invalidGroupStatus = await fetch(
+      `${baseUrl}/api/super-admin/telegram-groups/${pendingGroup._id}/status`,
+      {
+        method: "PATCH",
+        headers: {
+          Origin: "https://lead-generation-clinet.vercel.app",
+          "Content-Type": "application/json",
+          Cookie: `muktiva_session=${state.ids.superAdminToken}`,
+        },
+        body: JSON.stringify({ status: "pending" }),
+      }
+    );
+    assert.equal(invalidGroupStatus.status, 400);
+    assert.equal(pendingGroup.status, "active");
+
+    const disableGroup = await fetch(
+      `${baseUrl}/api/super-admin/telegram-groups/${pendingGroup._id}/status`,
+      {
+        method: "PATCH",
+        headers: {
+          Origin: "https://lead-generation-clinet.vercel.app",
+          "Content-Type": "application/json",
+          Cookie: `muktiva_session=${state.ids.superAdminToken}`,
+        },
+        body: JSON.stringify({ status: "disabled" }),
+      }
+    );
+    assert.equal(disableGroup.status, 200);
+    assert.equal(pendingGroup.status, "disabled");
+    assert.equal(pendingGroup.notificationsEnabled, false);
+  });
+
+  it("deduplicates authenticated webhook update IDs at the HTTP boundary", async () => {
+    const sendCount = () =>
+      telegramCalls.filter((call) => call.url.endsWith("/sendMessage")).length;
+    const postWebhook = (update) =>
+      fetch(`${baseUrl}/api/telegram/webhook`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Telegram-Bot-Api-Secret-Token": process.env.TELEGRAM_WEBHOOK_SECRET,
+        },
+        body: JSON.stringify(update),
+      });
+
+    const firstPayload = {
+      update_id: 81001,
+      message: {
+        chat: { id: -1008800100, type: "supergroup", title: "Synthetic Commands" },
+        from: { id: 7001 },
+        text: "/help",
+      },
+    };
+    const sendsBefore = sendCount();
+    const first = await postWebhook(firstPayload);
+    assert.equal(first.status, 200);
+    assert.deepEqual(await first.json(), { ok: true });
+    assert.equal(sendCount(), sendsBefore + 1);
+
+    const repeated = await postWebhook(firstPayload);
+    assert.equal(repeated.status, 200);
+    assert.deepEqual(await repeated.json(), { ok: true });
+    assert.equal(sendCount(), sendsBefore + 1);
+
+    const changedPayload = await postWebhook({
+      ...firstPayload,
+      message: { ...firstPayload.message, text: "/register" },
+    });
+    assert.equal(changedPayload.status, 200);
+    assert.equal(sendCount(), sendsBefore + 1);
+    assert.equal(state.groups.length, 0);
+
+    const independent = await postWebhook({
+      ...firstPayload,
+      update_id: 81002,
+    });
+    assert.equal(independent.status, 200);
+    assert.equal(sendCount(), sendsBefore + 2);
+
+    const missingId = await postWebhook({ message: firstPayload.message });
+    assert.equal(missingId.status, 400);
+    const invalidId = await postWebhook({ ...firstPayload, update_id: "81003" });
+    assert.equal(invalidId.status, 400);
+
+    state.webhookUpdates.push({
+      updateId: 81004,
+      updateType: "message",
+      status: "processing",
+      attempts: 1,
+      leaseOwner: "active-test-lease",
+      leaseExpiresAt: new Date(Date.now() + 60_000),
+      expiresAt: null,
+    });
+    const inProgress = await postWebhook({ ...firstPayload, update_id: 81004 });
+    assert.equal(inProgress.status, 503);
+    assert.deepEqual(await inProgress.json(), { ok: false });
+    assert.equal(inProgress.headers.get("retry-after"), "1");
+
+    const unsupported = await postWebhook({
+      update_id: 81005,
+      channel_post: { text: "synthetic unsupported payload" },
+    });
+    assert.equal(unsupported.status, 200);
+    assert.deepEqual(await unsupported.json(), { ok: true });
+    assert.equal(sendCount(), sendsBefore + 2);
+
+    const originalUserFindOne = User.findOne;
+    User.findOne = () => {
+      throw new Error("Synthetic private webhook failure detail");
+    };
+    const failingUpdate = {
+      update_id: 81006,
+      message: {
+        chat: { id: -1008800101, type: "supergroup", title: "Synthetic Failure" },
+        from: { id: 5001 },
+        text: "/status",
+      },
+    };
+    const failedResponse = await postWebhook(failingUpdate);
+    User.findOne = originalUserFindOne;
+    assert.equal(failedResponse.status, 500);
+    assert.deepEqual(await failedResponse.json(), { ok: false });
+    const failedRecord = state.webhookUpdates.find(
+      (record) => record.updateId === failingUpdate.update_id
+    );
+    assert.equal(failedRecord.status, "failed");
+    assert.equal(failedRecord.lastErrorCode, "HANDLER_FAILED");
+    assert.equal(
+      JSON.stringify(failedRecord).includes("Synthetic private webhook failure detail"),
+      false
+    );
+
+    const retryResponse = await postWebhook(failingUpdate);
+    assert.equal(retryResponse.status, 200);
+    assert.deepEqual(await retryResponse.json(), { ok: true });
+    assert.equal(failedRecord.status, "processed");
+    assert.equal(failedRecord.attempts, 2);
   });
 
   it("8, 9, 10, 11, 12, 13 & 14. delivers across multiple active groups & individual admins, skips disabled/removed, isolates failures, and prevents duplicates", async () => {
@@ -799,6 +1128,10 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
       purpose: "Personal expenses",
       pan: "SECRET_PAN_1234",
       aadhaar: "999988887777",
+      otp: "SYNTHETIC_OTP_SECRET",
+      password: "SYNTHETIC_PASSWORD_SECRET",
+      bankAccount: "SYNTHETIC_BANK_SECRET",
+      company: "Private Employer",
       status: "new",
     };
 
@@ -845,20 +1178,62 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
       groupSkipped: 0,
     });
 
-    // Verify Group B message matches MUKTIVA template & excludes unrelated PAN/Aadhaar
+    // Group broadcasts expose only the reference and a protected application link.
     const groupBMsg = telegramCalls.find(
       (c) => String(c.body.chat_id) === "-1001000002"
     );
     assert.ok(groupBMsg);
     assert.equal(groupBMsg.body.parse_mode, "HTML");
+    assert.ok(groupBMsg.body.text.includes("<b>MUKTIVA</b>"));
+    assert.ok(groupBMsg.body.text.includes("<code>LEAD MANAGEMENT SYSTEM</code>"));
+    assert.ok(groupBMsg.body.text.includes("<b>NEW LOAN APPLICATION</b>"));
+    assert.ok(groupBMsg.body.text.includes("<b>👤 CUSTOMER DETAILS</b>"));
     assert.ok(groupBMsg.body.text.includes("▪️ Name: developer testing"));
     assert.ok(groupBMsg.body.text.includes("▪️ Phone: 9788915620"));
+    assert.ok(groupBMsg.body.text.includes("<b>💰 LOAN INFORMATION</b>"));
+    assert.ok(groupBMsg.body.text.includes("▪️ Loan Type: Personal expenses"));
     assert.ok(groupBMsg.body.text.includes("▪️ Requested Amount: ₹15,00,000"));
+    assert.ok(groupBMsg.body.text.includes("▪️ Monthly Salary: ₹5,000"));
+    assert.ok(groupBMsg.body.text.includes("▪️ Existing EMI: ₹500"));
+    assert.ok(groupBMsg.body.text.includes("<b>📍 LOCATION</b>"));
     assert.ok(groupBMsg.body.text.includes("▪️ Rasipuram(tk), Namakkal(Dt)."));
+    assert.ok(groupBMsg.body.text.includes("<b>📋 APPLICATION DETAILS</b>"));
     assert.ok(groupBMsg.body.text.includes("<code>LF-20261205-GRP101</code>"));
-    assert.equal(groupBMsg.body.text.includes("SECRET_PAN_1234"), false);
-    assert.equal(groupBMsg.body.text.includes("999988887777"), false);
+    assert.ok(groupBMsg.body.text.includes("▪️ Status: 🟡 Pending Review"));
+    for (const privateValue of [
+      "SECRET_PAN_1234",
+      "999988887777",
+      "SYNTHETIC_OTP_SECRET",
+      "SYNTHETIC_PASSWORD_SECRET",
+      "SYNTHETIC_BANK_SECRET",
+      "Private Employer",
+    ]) {
+      assert.equal(groupBMsg.body.text.includes(privateValue), false);
+    }
+    assert.deepEqual(groupBMsg.body.reply_markup, {
+      inline_keyboard: [
+        [
+          {
+            text: "View Application",
+            url: `https://lead-generation-clinet.vercel.app/dsa/enquiries/${enquiry._id}?source=website`,
+          },
+        ],
+      ],
+    });
     assertValidTelegramHtml(groupBMsg.body.text);
+
+    const groupADelivery = state.groupDeliveries.find(
+      (delivery) => String(delivery.telegramGroupId) === String(groupA._id)
+    );
+    const groupBDelivery = state.groupDeliveries.find(
+      (delivery) => String(delivery.telegramGroupId) === String(groupB._id)
+    );
+    assert.equal(String(groupADelivery.enquiryId), String(enquiry._id));
+    assert.equal(groupADelivery.referenceId, enquiry.referenceId);
+    assert.equal(groupADelivery.status, "failed");
+    assert.equal(String(groupBDelivery.enquiryId), String(enquiry._id));
+    assert.equal(groupBDelivery.referenceId, enquiry.referenceId);
+    assert.equal(groupBDelivery.status, "sent");
 
     // 11. Group A was auto-marked removed while preserving its failure log
     assert.equal(groupA.status, "removed");
@@ -905,6 +1280,29 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
     assert.equal(groupB.notificationsEnabled, false);
   });
 
+  it("ignores callback queries so group members cannot change enquiry status", async () => {
+    telegramCalls.length = 0;
+
+    const result = await processWebhookUpdate({
+      update_id: 3999,
+      callback_query: {
+        id: "synthetic-callback",
+        from: { id: 999999 },
+        message: {
+          message_id: 123,
+          chat: { id: -1001000002, type: "supergroup" },
+        },
+        data: "status:rejected:LF-20261205-GRP101",
+      },
+    });
+
+    assert.deepEqual(result, {
+      handled: false,
+      reason: "Ignored update without chat context",
+    });
+    assert.equal(telegramCalls.length, 0);
+  });
+
   it("15. preserves existing private /start token linking and /unregister group authorization", async () => {
     const rawToken = "abcdefghijklmnopqrstuvwxyz0123456789";
     state.linkTokens.push({
@@ -948,6 +1346,12 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
       status: "active",
       notificationsEnabled: true,
     });
+    state.groupDeliveries.push({
+      _id: new mongoose.Types.ObjectId(),
+      telegramGroupId: grp._id,
+      referenceId: "LF-20261206-UNREG01",
+      status: "sent",
+    });
     const memberUnreg = await processWebhookUpdate({
       update_id: 4002,
       message: {
@@ -970,5 +1374,270 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
     assert.equal(adminUnreg.status, "disabled");
     assert.equal(grp.status, "disabled");
     assert.equal(grp.notificationsEnabled, false);
+    assert.equal(state.groupDeliveries.length, 1);
+
+    const repeatedUnregister = await processWebhookUpdate({
+      update_id: 4004,
+      message: {
+        chat: { id: -1004455667788, type: "supergroup", title: "MUKTIVA Ops" },
+        from: { id: 5001 },
+        text: "/unregister",
+      },
+    });
+    assert.equal(repeatedUnregister.status, "disabled");
+    assert.equal(grp.status, "disabled");
+    assert.equal(grp.notificationsEnabled, false);
+    assert.equal(state.groupDeliveries.length, 1);
+  });
+
+  it("16. explicitly classifies all Telegram API error categories and never marks HTTP 400 parse/chat_id/401 errors as bot removal", async () => {
+    assert.equal(
+      classifyTelegramApiFailure(400, "Bad Request: chat not found").errorCategory,
+      "chat_not_found"
+    );
+    const notMember = classifyTelegramApiFailure(
+      400,
+      "Bad Request: bot is not a member of the supergroup chat"
+    );
+    assert.equal(notMember.errorCategory, "bot_not_a_member");
+    assert.equal(notMember.permanentReason, "bot_removed_or_blocked");
+
+    const noRights = classifyTelegramApiFailure(
+      400,
+      "Bad Request: have no rights to send a message"
+    );
+    assert.equal(noRights.errorCategory, "not_enough_rights");
+    assert.equal(noRights.permanentReason, "insufficient_permissions");
+
+    const kicked = classifyTelegramApiFailure(
+      403,
+      "Forbidden: bot was kicked from the group chat"
+    );
+    assert.equal(kicked.errorCategory, "bot_kicked_or_blocked");
+    assert.equal(kicked.permanentReason, "bot_removed_or_blocked");
+
+    const rateLimit = classifyTelegramApiFailure(
+      429,
+      "Too Many Requests: retry after 2",
+      { retry_after: 2 }
+    );
+    assert.equal(rateLimit.errorCategory, "rate_limited");
+    assert.equal(rateLimit.isPermanent, false);
+    assert.equal(rateLimit.stopRetrying, false);
+
+    const badHtml = classifyTelegramApiFailure(
+      400,
+      "Bad Request: can't parse entities: Can't find end tag corresponding to start tag"
+    );
+    assert.equal(badHtml.errorCategory, "invalid_message_html");
+    assert.equal(badHtml.permanentReason, "invalid_message_html");
+    assert.equal(badHtml.stopRetrying, true);
+
+    const invalidChat = classifyTelegramApiFailure(
+      400,
+      "Bad Request: chat_id is empty"
+    );
+    assert.equal(invalidChat.errorCategory, "invalid_chat_id");
+    assert.equal(invalidChat.permanentReason, "invalid_chat_id");
+
+    const badToken = classifyTelegramApiFailure(401, "Unauthorized");
+    assert.equal(badToken.errorCategory, "invalid_bot_token");
+    assert.equal(badToken.isPermanent, false);
+    assert.equal(badToken.stopRetrying, true);
+
+    const groupHtml = await TelegramGroup.create({
+      chatId: "-100222333444",
+      chatType: "supergroup",
+      groupName: "HTML Err Group",
+      status: "active",
+      notificationsEnabled: true,
+    });
+    const groupRateLimit = await TelegramGroup.create({
+      chatId: "-100222333555",
+      chatType: "supergroup",
+      groupName: "RateLimit Recover Group",
+      status: "active",
+      notificationsEnabled: true,
+    });
+    state.users.forEach((u) => {
+      u.telegram.isConnected = false;
+    });
+
+    const attemptsPerChat = new Map();
+    globalThis.fetch = async (url, init = {}) => {
+      const urlStr = String(url);
+      if (urlStr.startsWith(baseUrl)) return ORIGINAL_FETCH(url, init);
+      const body = init.body ? JSON.parse(init.body) : {};
+      const cid = String(body.chat_id || "");
+      const count = (attemptsPerChat.get(cid) || 0) + 1;
+      attemptsPerChat.set(cid, count);
+
+      if (cid === "-100222333444") {
+        return {
+          ok: false,
+          status: 400,
+          json: async () => ({
+            ok: false,
+            description: "Bad Request: can't parse entities: wrong tag",
+          }),
+        };
+      }
+      if (cid === "-100222333555" && count === 1) {
+        return {
+          ok: false,
+          status: 429,
+          json: async () => ({
+            ok: false,
+            description: "Too Many Requests: retry after 1",
+            parameters: { retry_after: 0 },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, result: { message_id: 9100 } }),
+      };
+    };
+
+    const result = await notifyAdminsAboutNewEnquiry(
+      {
+        _id: new mongoose.Types.ObjectId(),
+        referenceId: "LF-20261205-CLS400",
+        name: "Test User",
+        mobile: "9988776655",
+        city: "Chennai",
+        amount: 200000,
+        income: 50000,
+        emi: 0,
+        purpose: "Personal expenses",
+        status: "new",
+      },
+      "website",
+      { requestId: "req-diag-test-1" }
+    );
+
+    assert.equal(result.sent, 0);
+    assert.equal(result.groupSent, 1);
+    assert.equal(result.groupFailed, 1);
+    assert.equal(attemptsPerChat.get("-100222333444"), 1);
+    assert.equal(attemptsPerChat.get("-100222333555"), 2);
+    assert.equal(groupHtml.status, "active");
+    assert.equal(groupHtml.notificationsEnabled, true);
+    assert.equal(groupRateLimit.status, "active");
+
+    delete process.env.TELEGRAM_BOT_TOKEN;
+    const { sendTelegramMessage } = await import(
+      "../src/modules/telegram/telegram.service.js"
+    );
+    const missingTok = await sendTelegramMessage({ chatId: "-1001", text: "hi" });
+    assert.equal(missingTok.errorCategory, "missing_bot_token");
+    assert.equal(missingTok.stopRetrying, true);
+  });
+
+  it("17. discovers new_chat_members bot additions, migrates supergroups, and protects Super Admin diagnostics endpoint", async () => {
+    const otherBot = await processWebhookUpdate({
+      update_id: 5001,
+      message: {
+        chat: { id: -100555111, type: "group", title: "Random Group" },
+        from: { id: 7777 },
+        new_chat_members: [{ id: 1, is_bot: true, username: "AnotherBot" }],
+      },
+    });
+    assert.equal(otherBot.handled, false);
+    assert.equal(state.groups.length, 0);
+
+    const addedOwnBot = await processWebhookUpdate({
+      update_id: 5002,
+      message: {
+        chat: { id: -100555222, type: "group", title: "Sales Alerts" },
+        from: { id: 7777, username: "group_owner" },
+        new_chat_members: [
+          {
+            id: 99,
+            is_bot: true,
+            username: "Leadgeneration_Notification_Bot",
+          },
+        ],
+      },
+    });
+    assert.equal(addedOwnBot.handled, true);
+    assert.equal(addedOwnBot.group.status, "pending");
+    assert.equal(addedOwnBot.group.notificationsEnabled, false);
+
+    const migrated = await processWebhookUpdate({
+      update_id: 5003,
+      message: {
+        chat: { id: -10099555222, type: "supergroup", title: "Sales Alerts" },
+        migrate_from_chat_id: -100555222,
+      },
+    });
+    assert.equal(migrated.handled, true);
+    assert.equal(migrated.action, "migrated_supergroup");
+    assert.equal(state.groups[0].chatId, "-10099555222");
+    assert.equal(state.groups[0].chatType, "supergroup");
+
+    const migratedTo = await processWebhookUpdate({
+      update_id: 5004,
+      message: {
+        chat: { id: -10099555222, type: "group", title: "Sales Alerts" },
+        migrate_to_chat_id: -10099555333,
+      },
+    });
+    assert.equal(migratedTo.handled, true);
+    assert.equal(migratedTo.action, "migrated_supergroup");
+    assert.equal(state.groups[0].chatId, "-10099555333");
+    assert.equal(state.groups[0].chatType, "supergroup");
+
+    // Seed a group notification without any PII
+    await TelegramGroupNotification.create({
+      enquiryId: new mongoose.Types.ObjectId(),
+      referenceId: "LF-20261205-DIAG01",
+      telegramGroupId: state.groups[0]._id,
+      telegramChatId: "-10099555222",
+      idempotencyKey: "eid:chat",
+      status: "sent",
+      telegramMessageId: "4455",
+      attempts: 1,
+      sentAt: new Date(),
+    });
+
+    const unauth = await fetch(
+      `${baseUrl}/api/super-admin/telegram-groups/diagnostics`
+    );
+    assert.equal(unauth.status, 401);
+
+    const dsaRes = await fetch(
+      `${baseUrl}/api/super-admin/telegram-groups/diagnostics`,
+      {
+        headers: { Cookie: `muktiva_session=${state.ids.dsaToken}` },
+      }
+    );
+    assert.equal(dsaRes.status, 403);
+
+    const saRes = await fetch(
+      `${baseUrl}/api/super-admin/telegram-groups/diagnostics`,
+      {
+        headers: { Cookie: `muktiva_session=${state.ids.superAdminToken}` },
+      }
+    );
+    assert.equal(saRes.status, 200);
+    const body = await saRes.json();
+    assert.equal(body.success, true);
+    assert.equal(body.data.config.botConfigured, true);
+    assert.equal(body.data.config.webhookSecretConfigured, true);
+    assert.deepEqual(body.data.config.expectedAllowedUpdates, [
+      "message",
+      "my_chat_member",
+    ]);
+    assert.equal(body.data.groups.summary.pending, 1);
+    assert.equal(body.data.deliveries.summary.sent, 1);
+    assert.equal(body.data.deliveries.recent[0].referenceId, "LF-20261205-DIAG01");
+    const serialized = JSON.stringify(body);
+    assert.equal(serialized.includes(process.env.TELEGRAM_BOT_TOKEN), false);
+    assert.equal(
+      serialized.includes(process.env.TELEGRAM_WEBHOOK_SECRET),
+      false
+    );
   });
 });

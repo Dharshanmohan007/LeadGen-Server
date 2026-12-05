@@ -1,5 +1,6 @@
 import Enquiry from "../../models/enquiry.model.js";
 import { generateReferenceId } from "../../utils/generateReference.js";
+import logger from "../../utils/logger.js";
 import {
   notifyAdminsAboutNewEnquiry,
   triggerNewEnquiryNotifications,
@@ -48,7 +49,8 @@ const buildConsentEvidence = (acceptedAt) => {
  * retries, and consent evidence) from HTTP request/response handling keeps the
  * controller thin, easier to test, and simple to reuse across future workflows.
  */
-export const createEnquiry = async (enquiryData) => {
+export const createEnquiry = async (enquiryData, options = {}) => {
+  const requestId = options?.requestId || null;
   if (enquiryData?.consent !== true) {
     const consentError = new Error(
       "Customer consent must be accepted before creating an enquiry."
@@ -93,14 +95,22 @@ export const createEnquiry = async (enquiryData) => {
       // Trigger notifications only after MongoDB confirms the enquiry save.
       // On serverless Vercel, await safely before responding so Lambda doesn't freeze background I/O.
       if (process.env.VERCEL === "1") {
-        await notifyAdminsAboutNewEnquiry(savedEnquiry).catch((notifyError) => {
-          console.error(
-            `[Notification] Serverless notification error for ${savedEnquiry?.referenceId}:`,
-            notifyError?.message
+        await notifyAdminsAboutNewEnquiry(savedEnquiry, "website", {
+          requestId,
+        }).catch((notifyError) => {
+          logger.error(
+            {
+              component: "enquiry",
+              event: "serverless_notification_failed",
+              requestId,
+              referenceId: savedEnquiry?.referenceId || null,
+              errMessage: notifyError?.message || "Unknown error",
+            },
+            "Serverless notification dispatch failed after enquiry save"
           );
         });
       } else {
-        triggerNewEnquiryNotifications(savedEnquiry);
+        triggerNewEnquiryNotifications(savedEnquiry, "website", { requestId });
       }
 
       return {

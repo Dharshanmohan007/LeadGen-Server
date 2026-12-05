@@ -2,11 +2,11 @@ import {
   createLinkingTokenForAdmin,
   disconnectTelegramForAdmin,
   getTelegramStatusForAdmin,
-  processWebhookUpdate,
-  sanitizeTelegramError,
   updateTelegramNotificationsForAdmin,
   validateWebhookSecret,
 } from "./telegram.service.js";
+import logger from "../../utils/logger.js";
+import { processTelegramWebhookUpdate } from "./telegramWebhookUpdate.service.js";
 
 const getAuthenticatedAdminId = (req) => req.user?._id || req.user?.id;
 
@@ -86,15 +86,36 @@ export const handleTelegramWebhook = async (req, res) => {
     });
   }
 
+  let result;
   try {
-    await processWebhookUpdate(req.body);
+    result = await processTelegramWebhookUpdate(req.body);
   } catch (error) {
-    console.error(
-      "[Telegram] Webhook processing error:",
-      sanitizeTelegramError(error?.message)
+    if (error?.statusCode === 400) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Telegram webhook payload.",
+      });
+    }
+
+    logger.error(
+      {
+        component: "telegram",
+        event: "webhook_update_failed",
+        requestId: req.requestId || null,
+        errorCode: error?.code === "WEBHOOK_LEASE_LOST"
+          ? "WEBHOOK_LEASE_LOST"
+          : "WEBHOOK_PROCESSING_FAILED",
+      },
+      "Telegram webhook update processing failed"
     );
+    return res.status(500).json({ ok: false });
   }
 
-  // Acknowledge valid webhook updates with 200 OK so Telegram does not retry endlessly
+  if (result.state === "in_progress") {
+    res.setHeader("Retry-After", "1");
+    return res.status(503).json({ ok: false });
+  }
+
+  // Processed updates and already-processed duplicates use the same acknowledgement.
   return res.status(200).json({ ok: true });
 };

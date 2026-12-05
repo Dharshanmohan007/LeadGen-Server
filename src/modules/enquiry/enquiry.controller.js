@@ -10,7 +10,9 @@ export const submitEnquiry = async (req, res) => {
   const validatedData = req.validatedBody || req.body;
 
   // Wait for MongoDB persistence and official reference ID generation before responding
-  const savedSummary = await createEnquiry(validatedData);
+  const savedSummary = await createEnquiry(validatedData, {
+    requestId: req.requestId || null,
+  });
 
   return res.status(201).json({
     success: true,

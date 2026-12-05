@@ -38,6 +38,18 @@ const { default: PortalNotification } = await import(
 const { default: TelegramLinkToken } = await import(
   "../src/models/telegramLinkToken.model.js"
 );
+const { default: TelegramWebhookUpdate } = await import(
+  "../src/models/telegramWebhookUpdate.model.js"
+);
+
+const originalWebhookUpdateMethods = {
+  createIndexes: TelegramWebhookUpdate.createIndexes,
+  create: TelegramWebhookUpdate.create,
+  findOne: TelegramWebhookUpdate.findOne,
+  findOneAndUpdate: TelegramWebhookUpdate.findOneAndUpdate,
+  updateOne: TelegramWebhookUpdate.updateOne,
+};
+const webhookUpdateRecords = [];
 
 const IDS = {
   dsa: "507f1f77bcf86cd799439011",
@@ -236,6 +248,43 @@ before(async () => {
   TelegramLinkToken.deleteMany = async () => ({ deletedCount: 0 });
   TelegramLinkToken.create = async (doc) => doc;
 
+  webhookUpdateRecords.length = 0;
+  TelegramWebhookUpdate.createIndexes = async () => [];
+  TelegramWebhookUpdate.create = async (doc) => {
+    if (webhookUpdateRecords.some((entry) => entry.updateId === doc.updateId)) {
+      const duplicateError = new Error("E11000 duplicate updateId");
+      duplicateError.code = 11000;
+      throw duplicateError;
+    }
+    const record = { ...doc };
+    webhookUpdateRecords.push(record);
+    return record;
+  };
+  TelegramWebhookUpdate.findOne = async (filter = {}) =>
+    webhookUpdateRecords.find((entry) => entry.updateId === filter.updateId) || null;
+  TelegramWebhookUpdate.findOneAndUpdate = async (filter = {}, update = {}) => {
+    const record = webhookUpdateRecords.find(
+      (entry) =>
+        entry.updateId === filter.updateId &&
+        (!filter.status || entry.status === filter.status) &&
+        (!filter.leaseOwner || entry.leaseOwner === filter.leaseOwner)
+    );
+    if (!record) return null;
+    if (update.$set) Object.assign(record, update.$set);
+    return record;
+  };
+  TelegramWebhookUpdate.updateOne = async (filter = {}, update = {}) => {
+    const record = webhookUpdateRecords.find(
+      (entry) =>
+        entry.updateId === filter.updateId &&
+        (!filter.status || entry.status === filter.status) &&
+        (!filter.leaseOwner || entry.leaseOwner === filter.leaseOwner)
+    );
+    if (!record) return { matchedCount: 0, modifiedCount: 0 };
+    if (update.$set) Object.assign(record, update.$set);
+    return { matchedCount: 1, modifiedCount: 1 };
+  };
+
   server = http.createServer(app);
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -246,6 +295,12 @@ after(async () => {
   if (server) {
     await new Promise((resolve) => server.close(resolve));
   }
+  TelegramWebhookUpdate.createIndexes = originalWebhookUpdateMethods.createIndexes;
+  TelegramWebhookUpdate.create = originalWebhookUpdateMethods.create;
+  TelegramWebhookUpdate.findOne = originalWebhookUpdateMethods.findOne;
+  TelegramWebhookUpdate.findOneAndUpdate =
+    originalWebhookUpdateMethods.findOneAndUpdate;
+  TelegramWebhookUpdate.updateOne = originalWebhookUpdateMethods.updateOne;
 });
 
 beforeEach(async () => {

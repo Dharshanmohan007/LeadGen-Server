@@ -309,6 +309,10 @@ describe("Phase 3: Authentication, Session Lifecycle & RBAC", () => {
       { method: "GET", path: "/api/auth/me" },
       { method: "GET", path: "/api/dsa/dashboard/stats" },
       { method: "GET", path: "/api/dsa/profile" },
+      {
+        method: "GET",
+        path: `/api/dsa/enquiries/${IDS.enquiry1}?source=website`,
+      },
       { method: "GET", path: "/api/super-admin/admins" },
       {
         method: "PATCH",

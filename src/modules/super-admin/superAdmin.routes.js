@@ -24,6 +24,7 @@ import {
 } from "../audit/audit.validator.js";
 import { sanitizeUserForClient } from "../auth/auth.service.js";
 import {
+  getTelegramGroupsDiagnosticsForSuperAdmin,
   listTelegramGroupsForSuperAdmin,
   updateTelegramGroupStatusBySuperAdmin,
 } from "../telegram/telegram.service.js";
@@ -289,6 +290,20 @@ router.get(
     });
   }
 );
+
+/**
+ * GET /api/super-admin/telegram-groups/diagnostics
+ * Returns sanitized Telegram group discovery counts, bot/webhook config booleans,
+ * and recent group delivery attempt logs (never exposes tokens or PII).
+ */
+router.get("/telegram-groups/diagnostics", async (req, res) => {
+  const data = await getTelegramGroupsDiagnosticsForSuperAdmin();
+
+  return res.status(200).json({
+    success: true,
+    data,
+  });
+});
 
 /**
  * PATCH /api/super-admin/telegram-groups/:id/status

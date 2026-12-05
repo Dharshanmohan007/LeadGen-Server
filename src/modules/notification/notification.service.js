@@ -1,7 +1,10 @@
 import mongoose from "mongoose";
+import logger from "../../utils/logger.js";
 import { isStrictObjectId } from "../../middleware/validate.middleware.js";
 import {
+  getTelegramConfig,
   isTelegramConfigured,
+  sanitizeDashboardUrl,
   warnIfTelegramUnconfigured,
 } from "../../config/telegram.config.js";
 import Notification from "../../models/notification.model.js";
@@ -32,6 +35,9 @@ const DIVIDER_LINE = "━━━━━━━━━━━━━━━━━━━�
 const DEFAULT_LOAN_TYPE = "Personal Loan";
 const INR_NUMBER_FORMATTER = new Intl.NumberFormat("en-IN", {
   maximumFractionDigits: 0,
+});
+const INR_GROUP_NUMBER_FORMATTER = new Intl.NumberFormat("en-IN", {
+  maximumFractionDigits: 20,
 });
 
 const normalizeFieldText = (value, fallback) => {
@@ -144,6 +150,85 @@ export const buildNewLeadNotificationMessage = (
   ].join("\n");
 };
 
+export const buildGroupLeadNotificationMessage = (enquiry) => {
+  const safeName = escapeTelegramHtml(
+    normalizeFieldText(enquiry?.name, "Not provided")
+  );
+  const safePhone = escapeTelegramHtml(
+    normalizeFieldText(enquiry?.mobile, "Not provided")
+  );
+  const safeLoanType = escapeTelegramHtml(
+    normalizeFieldText(enquiry?.purpose, "Not provided")
+  );
+  const safeCity = escapeTelegramHtml(
+    normalizeFieldText(enquiry?.city, "Not provided")
+  );
+  const safeReferenceId = escapeTelegramHtml(
+    normalizeFieldText(enquiry?.referenceId, "Not provided")
+  );
+  const formatGroupInrAmount = (value) => {
+    if (
+      (typeof value !== "number" && typeof value !== "string") ||
+      (typeof value === "string" && value.trim() === "")
+    ) {
+      return "Not provided";
+    }
+
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric) || numeric < 0) {
+      return "Not provided";
+    }
+
+    return `₹${INR_GROUP_NUMBER_FORMATTER.format(numeric)}`;
+  };
+  const safeAmount = escapeTelegramHtml(
+    formatGroupInrAmount(enquiry?.amount)
+  );
+  const safeIncome = escapeTelegramHtml(
+    formatGroupInrAmount(enquiry?.income)
+  );
+  const safeEmi = escapeTelegramHtml(formatGroupInrAmount(enquiry?.emi));
+
+  return [
+    "🏦 <b>MUKTIVA</b>",
+    "<code>LEAD MANAGEMENT SYSTEM</code>",
+    "",
+    "🆕 <b>NEW LOAN APPLICATION</b>",
+    "",
+    "<b>👤 CUSTOMER DETAILS</b>",
+    "",
+    `▪️ Name: ${safeName}`,
+    `▪️ Phone: ${safePhone}`,
+    "",
+    DIVIDER_LINE,
+    "",
+    "<b>💰 LOAN INFORMATION</b>",
+    "",
+    `▪️ Loan Type: ${safeLoanType}`,
+    `▪️ Requested Amount: ${safeAmount}`,
+    `▪️ Monthly Salary: ${safeIncome}`,
+    `▪️ Existing EMI: ${safeEmi}`,
+    "",
+    DIVIDER_LINE,
+    "",
+    "<b>📍 LOCATION</b>",
+    "",
+    `▪️ ${safeCity}`,
+    "",
+    DIVIDER_LINE,
+    "",
+    "<b>📋 APPLICATION DETAILS</b>",
+    "",
+    `▪️ Application ID: <code>${safeReferenceId}</code>`,
+    "▪️ Status: 🟡 Pending Review",
+    "",
+    DIVIDER_LINE,
+    "",
+    "<i>Muktiva Lead Management System</i>",
+    "<i>Because Every Lead Matters.</i>",
+  ].join("\n");
+};
+
 /**
  * Creates in-app portal notification records (`PortalNotification`) for every
  * active DSA Admin and Super Admin whenever a new enquiry arrives from Website,
@@ -212,6 +297,7 @@ const sendWithBoundedRetry = async ({
   chatId,
   text,
   parseMode = "HTML",
+  replyMarkup = null,
   startingAttempts = 0,
 }) => {
   let lastFailure = null;
@@ -223,6 +309,7 @@ const sendWithBoundedRetry = async ({
       chatId,
       text,
       parseMode,
+      replyMarkup,
     });
 
     if (result.ok) {
@@ -230,7 +317,7 @@ const sendWithBoundedRetry = async ({
     }
 
     lastFailure = result;
-    if (result.permanent) {
+    if (result.permanent || result.stopRetrying) {
       break;
     }
 
@@ -355,9 +442,20 @@ const deliverToAdmin = async (enquiry, admin) => {
  * enforcing database idempotency (`enquiryId + telegramChatId`) and automatic
  * deactivation if the bot was removed or loses permissions.
  */
-const deliverToGroup = async (enquiry, group) => {
+const deliverToGroup = async (enquiry, group, { requestId = null } = {}) => {
   const initialChatId = group?.chatId ? String(group.chatId).trim() : "";
   if (!initialChatId || !group?._id) {
+    logger.warn(
+      {
+        component: "notification",
+        event: "telegram_group_skipped",
+        requestId,
+        referenceId: enquiry?.referenceId || null,
+        groupId: group?._id ? String(group._id) : null,
+        reason: "missing_chat_id",
+      },
+      "Skipped Telegram group delivery due to missing chatId"
+    );
     return { groupId: group?._id, status: "skipped_missing_chat" };
   }
 
@@ -403,12 +501,24 @@ const deliverToGroup = async (enquiry, group) => {
     return { groupId: group._id, status: "skipped_duplicate" };
   }
 
-  const messageText = buildNewLeadNotificationMessage(enquiry);
+  const messageText = buildGroupLeadNotificationMessage(enquiry);
+  const enquiryId = String(enquiry?._id || "").trim();
+  const { frontendUrl, dsaDashboardUrl } = getTelegramConfig();
+  const applicationUrl = isStrictObjectId(enquiryId)
+    ? sanitizeDashboardUrl(
+        `${frontendUrl}/dsa/enquiries/${encodeURIComponent(enquiryId)}?source=website`,
+        dsaDashboardUrl
+      )
+    : dsaDashboardUrl;
+  const replyMarkup = {
+    inline_keyboard: [[{ text: "View Application", url: applicationUrl }]],
+  };
   let targetChatId = initialChatId;
   let delivery = await sendWithBoundedRetry({
     chatId: targetChatId,
     text: messageText,
     parseMode: "HTML",
+    replyMarkup,
     startingAttempts: logRecord.attempts || 0,
   });
 
@@ -429,9 +539,24 @@ const deliverToGroup = async (enquiry, group) => {
       chatId: targetChatId,
       text: messageText,
       parseMode: "HTML",
+      replyMarkup,
       startingAttempts: delivery.attemptsMade,
     });
   }
+
+  logger.info(
+    {
+      component: "notification",
+      event: "telegram_group_delivery_attempt",
+      requestId,
+      referenceId: enquiry.referenceId,
+      groupId: String(group._id),
+      chatType: group.chatType || "group",
+      notificationId: String(logRecord._id),
+      priorAttempts: logRecord.attempts || 0,
+    },
+    "Attempting Telegram group delivery for enquiry"
+  );
 
   if (delivery.ok) {
     await TelegramGroupNotification.findByIdAndUpdate(logRecord._id, {
@@ -449,6 +574,20 @@ const deliverToGroup = async (enquiry, group) => {
     await TelegramGroup.findByIdAndUpdate(group._id, {
       $set: { lastVerifiedAt: new Date() },
     });
+
+    logger.info(
+      {
+        component: "notification",
+        event: "telegram_group_delivery_sent",
+        requestId,
+        referenceId: enquiry.referenceId,
+        groupId: String(group._id),
+        notificationId: String(logRecord._id),
+        attempts: delivery.attemptsMade,
+        hasMessageId: Boolean(delivery.result.messageId),
+      },
+      "Telegram group notification delivered successfully"
+    );
 
     return {
       groupId: group._id,
@@ -490,14 +629,29 @@ const deliverToGroup = async (enquiry, group) => {
     });
   }
 
-  console.error(
-    `[Notification] Telegram group delivery failed for enquiry ${enquiry.referenceId} (group ${group._id}): ${safeError}`
+  logger.error(
+    {
+      component: "notification",
+      event: "telegram_group_delivery_failed",
+      requestId,
+      referenceId: enquiry.referenceId,
+      groupId: String(group._id),
+      notificationId: String(logRecord._id),
+      statusCode: delivery.lastFailure?.statusCode ?? 0,
+      errorCategory: delivery.lastFailure?.errorCategory || "unknown",
+      permanent: Boolean(delivery.lastFailure?.permanent),
+      permanentReason: delivery.lastFailure?.permanentReason || null,
+      attempts: delivery.attemptsMade,
+      errMessage: safeError,
+    },
+    `Telegram group delivery failed for ${enquiry.referenceId}`
   );
 
   return {
     groupId: group._id,
     status: "failed",
     permanent: Boolean(delivery.lastFailure?.permanent),
+    errorCategory: delivery.lastFailure?.errorCategory || null,
     errorMessage: safeError,
   };
 };
@@ -510,8 +664,11 @@ const deliverToGroup = async (enquiry, group) => {
  */
 export const notifyAdminsAboutNewEnquiry = async (
   enquiry,
-  source = "website"
+  source = "website",
+  options = {}
 ) => {
+  const requestId = options?.requestId || null;
+
   if (!enquiry?._id || !enquiry?.referenceId) {
     return {
       sent: 0,
@@ -524,6 +681,17 @@ export const notifyAdminsAboutNewEnquiry = async (
     };
   }
 
+  logger.info(
+    {
+      component: "notification",
+      event: "enquiry_notification_started",
+      requestId,
+      referenceId: enquiry.referenceId,
+      source,
+    },
+    "Starting new enquiry notification fan-out"
+  );
+
   let portalCreated = 0;
   try {
     const portalSummary = await createPortalNotificationsForEnquiry(
@@ -532,14 +700,29 @@ export const notifyAdminsAboutNewEnquiry = async (
     );
     portalCreated = portalSummary.created;
   } catch (error) {
-    console.error(
-      `[Notification] Portal notification insert failed for ${enquiry.referenceId}:`,
-      sanitizeTelegramError(error?.message)
+    logger.error(
+      {
+        component: "notification",
+        event: "portal_notification_failed",
+        requestId,
+        referenceId: enquiry.referenceId,
+        errMessage: sanitizeTelegramError(error?.message),
+      },
+      "Portal notification insert failed"
     );
   }
 
   if (!isTelegramConfigured()) {
     warnIfTelegramUnconfigured();
+    logger.warn(
+      {
+        component: "notification",
+        event: "telegram_unconfigured",
+        requestId,
+        referenceId: enquiry.referenceId,
+      },
+      "Telegram bot is not configured; skipping individual and group Telegram delivery"
+    );
     return {
       sent: 0,
       failed: 0,
@@ -552,6 +735,16 @@ export const notifyAdminsAboutNewEnquiry = async (
   }
 
   if (mongoose.connection.readyState !== 1) {
+    logger.warn(
+      {
+        component: "notification",
+        event: "telegram_db_not_connected",
+        requestId,
+        referenceId: enquiry.referenceId,
+        readyState: mongoose.connection.readyState,
+      },
+      "MongoDB not connected during Telegram fan-out; skipping delivery"
+    );
     return {
       sent: 0,
       failed: 0,
@@ -578,6 +771,18 @@ export const notifyAdminsAboutNewEnquiry = async (
     }).select("_id chatId chatType groupName status notificationsEnabled"),
   ]);
 
+  logger.info(
+    {
+      component: "notification",
+      event: "telegram_targets_resolved",
+      requestId,
+      referenceId: enquiry.referenceId,
+      eligibleAdminCount: eligibleAdmins.length,
+      activeGroupCount: activeGroups.length,
+    },
+    "Resolved eligible individual admins and active Telegram groups"
+  );
+
   const summary = {
     sent: 0,
     failed: 0,
@@ -593,7 +798,7 @@ export const notifyAdminsAboutNewEnquiry = async (
       eligibleAdmins.map((admin) => deliverToAdmin(enquiry, admin))
     ),
     Promise.allSettled(
-      activeGroups.map((group) => deliverToGroup(enquiry, group))
+      activeGroups.map((group) => deliverToGroup(enquiry, group, { requestId }))
     ),
   ]);
 
@@ -604,9 +809,17 @@ export const notifyAdminsAboutNewEnquiry = async (
       else summary.skipped += 1;
     } else {
       summary.failed += 1;
-      console.error(
-        `[Notification] Unexpected error notifying admin for ${enquiry.referenceId}:`,
-        sanitizeTelegramError(entry.reason?.message || entry.reason)
+      logger.error(
+        {
+          component: "notification",
+          event: "telegram_admin_unexpected_error",
+          requestId,
+          referenceId: enquiry.referenceId,
+          errMessage: sanitizeTelegramError(
+            entry.reason?.message || entry.reason
+          ),
+        },
+        "Unexpected error notifying admin via Telegram"
       );
     }
   });
@@ -618,12 +831,31 @@ export const notifyAdminsAboutNewEnquiry = async (
       else summary.groupSkipped += 1;
     } else {
       summary.groupFailed += 1;
-      console.error(
-        `[Notification] Unexpected error notifying Telegram group for ${enquiry.referenceId}:`,
-        sanitizeTelegramError(entry.reason?.message || entry.reason)
+      logger.error(
+        {
+          component: "notification",
+          event: "telegram_group_unexpected_error",
+          requestId,
+          referenceId: enquiry.referenceId,
+          errMessage: sanitizeTelegramError(
+            entry.reason?.message || entry.reason
+          ),
+        },
+        "Unexpected error notifying Telegram group"
       );
     }
   });
+
+  logger.info(
+    {
+      component: "notification",
+      event: "enquiry_notification_completed",
+      requestId,
+      referenceId: enquiry.referenceId,
+      ...summary,
+    },
+    "Completed new enquiry notification fan-out"
+  );
 
   return summary;
 };
@@ -632,12 +864,22 @@ export const notifyAdminsAboutNewEnquiry = async (
  * Triggers notifications asynchronously in the background after an enquiry is saved
  * so notification latency or outages never delay or fail the customer's HTTP 201 response.
  */
-export const triggerNewEnquiryNotifications = (enquiry, source = "website") => {
+export const triggerNewEnquiryNotifications = (
+  enquiry,
+  source = "website",
+  options = {}
+) => {
   setImmediate(() => {
-    notifyAdminsAboutNewEnquiry(enquiry, source).catch((error) => {
-      console.error(
-        `[Notification] Background notification trigger failed for ${enquiry?.referenceId}:`,
-        sanitizeTelegramError(error?.message)
+    notifyAdminsAboutNewEnquiry(enquiry, source, options).catch((error) => {
+      logger.error(
+        {
+          component: "notification",
+          event: "background_notification_failed",
+          requestId: options?.requestId || null,
+          referenceId: enquiry?.referenceId || null,
+          errMessage: sanitizeTelegramError(error?.message),
+        },
+        "Background notification trigger failed"
       );
     });
   });

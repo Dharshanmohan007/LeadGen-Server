@@ -9,6 +9,7 @@ const {
   sanitizeDashboardUrl,
 } = await import("../src/config/telegram.config.js");
 const {
+  buildGroupLeadNotificationMessage,
   buildNewLeadNotificationMessage,
   escapeTelegramHtml,
   formatInrAmount,
@@ -233,6 +234,116 @@ describe("MUKTIVA Telegram Notification Structured Layout & Security", () => {
       assert.equal(message.includes(excluded), false);
     }
 
+    assertValidTelegramHtml(message);
+  });
+
+  it("renders the detailed group card from saved enquiry fields and preserves INR decimals", () => {
+    const message = buildGroupLeadNotificationMessage({
+      name: "Synthetic Applicant",
+      mobile: "9876543210",
+      purpose: "Personal expenses",
+      amount: 2000000,
+      income: 50000,
+      emi: 50,
+      city: "Chennai",
+      referenceId: "LF-20261205-GRP101",
+    });
+
+    assert.deepEqual(message.split("\n"), [
+      "🏦 <b>MUKTIVA</b>",
+      "<code>LEAD MANAGEMENT SYSTEM</code>",
+      "",
+      "🆕 <b>NEW LOAN APPLICATION</b>",
+      "",
+      "<b>👤 CUSTOMER DETAILS</b>",
+      "",
+      "▪️ Name: Synthetic Applicant",
+      "▪️ Phone: 9876543210",
+      "",
+      "━━━━━━━━━━━━━━━━━━━━",
+      "",
+      "<b>💰 LOAN INFORMATION</b>",
+      "",
+      "▪️ Loan Type: Personal expenses",
+      "▪️ Requested Amount: ₹20,00,000",
+      "▪️ Monthly Salary: ₹50,000",
+      "▪️ Existing EMI: ₹50",
+      "",
+      "━━━━━━━━━━━━━━━━━━━━",
+      "",
+      "<b>📍 LOCATION</b>",
+      "",
+      "▪️ Chennai",
+      "",
+      "━━━━━━━━━━━━━━━━━━━━",
+      "",
+      "<b>📋 APPLICATION DETAILS</b>",
+      "",
+      "▪️ Application ID: <code>LF-20261205-GRP101</code>",
+      "▪️ Status: 🟡 Pending Review",
+      "",
+      "━━━━━━━━━━━━━━━━━━━━",
+      "",
+      "<i>Muktiva Lead Management System</i>",
+      "<i>Because Every Lead Matters.</i>",
+    ]);
+    assertValidTelegramHtml(message);
+
+    const decimalMessage = buildGroupLeadNotificationMessage({
+      amount: 1234567.5,
+      income: 50000.25,
+      emi: 49.75,
+    });
+    assert.ok(decimalMessage.includes("▪️ Requested Amount: ₹12,34,567.5"));
+    assert.ok(decimalMessage.includes("▪️ Monthly Salary: ₹50,000.25"));
+    assert.ok(decimalMessage.includes("▪️ Existing EMI: ₹49.75"));
+  });
+
+  it("uses safe placeholders, escapes dynamic HTML, and excludes highly sensitive identifiers from group cards", () => {
+    const missing = buildGroupLeadNotificationMessage({});
+    for (const placeholder of [
+      "▪️ Name: Not provided",
+      "▪️ Phone: Not provided",
+      "▪️ Loan Type: Not provided",
+      "▪️ Requested Amount: Not provided",
+      "▪️ Monthly Salary: Not provided",
+      "▪️ Existing EMI: Not provided",
+      "▪️ Not provided",
+      "<code>Not provided</code>",
+    ]) {
+      assert.ok(missing.includes(placeholder));
+    }
+
+    const message = buildGroupLeadNotificationMessage({
+      name: 'A <script>alert(1)</script> & "Applicant"',
+      mobile: "98765<phone>&",
+      purpose: "Education <b>VIP</b> & 'Other'",
+      amount: 350000,
+      income: 65000,
+      emi: 0,
+      city: "Chennai <img>\nNorth & West",
+      referenceId: "LF-2026<bad>&id",
+      pan: "SYNTHETIC_PAN_SECRET",
+      aadhaar: "SYNTHETIC_AADHAAR_SECRET",
+      otp: "SYNTHETIC_OTP_SECRET",
+      password: "SYNTHETIC_PASSWORD_SECRET",
+      bankAccount: "SYNTHETIC_BANK_SECRET",
+    });
+
+    assert.equal(message.includes("<script>"), false);
+    assert.ok(message.includes("A &lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;Applicant&quot;"));
+    assert.ok(message.includes("Education &lt;b&gt;VIP&lt;/b&gt; &amp; &#39;Other&#39;"));
+    assert.ok(message.includes("Chennai &lt;img&gt; North &amp; West"));
+    assert.ok(message.includes("<code>LF-2026&lt;bad&gt;&amp;id</code>"));
+    for (const sensitiveValue of [
+      "SYNTHETIC_PAN_SECRET",
+      "SYNTHETIC_AADHAAR_SECRET",
+      "SYNTHETIC_OTP_SECRET",
+      "SYNTHETIC_PASSWORD_SECRET",
+      "SYNTHETIC_BANK_SECRET",
+    ]) {
+      assert.equal(message.includes(sensitiveValue), false);
+    }
     assertValidTelegramHtml(message);
   });
 

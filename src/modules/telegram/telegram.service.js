@@ -3,13 +3,16 @@ import {
   getTelegramConfig,
   isTelegramConfigured,
   isWebhookSecretConfigured,
+  TELEGRAM_ALLOWED_UPDATES,
 } from "../../config/telegram.config.js";
 import { isStrictObjectId } from "../../middleware/validate.middleware.js";
 import TelegramGroup, {
   TELEGRAM_GROUP_CHAT_TYPES,
 } from "../../models/telegramGroup.model.js";
+import TelegramGroupNotification from "../../models/telegramGroupNotification.model.js";
 import TelegramLinkToken from "../../models/telegramLinkToken.model.js";
 import User from "../../models/user.model.js";
+import logger from "../../utils/logger.js";
 
 const LINK_TOKEN_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const TELEGRAM_REQUEST_TIMEOUT_MS = 10000;
@@ -67,7 +70,7 @@ const sanitizeTelegramGroupForClient = (groupDoc) => {
   };
 };
 
-const classifyTelegramApiFailure = (
+export const classifyTelegramApiFailure = (
   statusCode,
   description = "",
   parameters = {}
@@ -77,8 +80,33 @@ const classifyTelegramApiFailure = (
   if (parameters?.migrate_to_chat_id) {
     return {
       isPermanent: true,
+      stopRetrying: true,
+      errorCategory: "chat_migrated",
       permanentReason: "chat_migrated",
       migrateToChatId: String(parameters.migrate_to_chat_id),
+    };
+  }
+
+  if (
+    statusCode === 401 ||
+    (statusCode === 404 && !lowerDesc.includes("chat not found"))
+  ) {
+    return {
+      isPermanent: false,
+      stopRetrying: true,
+      errorCategory: "invalid_bot_token",
+      permanentReason: "invalid_bot_token",
+      migrateToChatId: null,
+    };
+  }
+
+  if (statusCode === 429) {
+    return {
+      isPermanent: false,
+      stopRetrying: false,
+      errorCategory: "rate_limited",
+      permanentReason: null,
+      migrateToChatId: null,
     };
   }
 
@@ -90,7 +118,22 @@ const classifyTelegramApiFailure = (
   ) {
     return {
       isPermanent: true,
+      stopRetrying: true,
+      errorCategory: "not_enough_rights",
       permanentReason: "insufficient_permissions",
+      migrateToChatId: null,
+    };
+  }
+
+  if (
+    lowerDesc.includes("bot is not a member") ||
+    lowerDesc.includes("not a member of")
+  ) {
+    return {
+      isPermanent: true,
+      stopRetrying: true,
+      errorCategory: "bot_not_a_member",
+      permanentReason: "bot_removed_or_blocked",
       migrateToChatId: null,
     };
   }
@@ -98,6 +141,18 @@ const classifyTelegramApiFailure = (
   if (statusCode === 403) {
     return {
       isPermanent: true,
+      stopRetrying: true,
+      errorCategory: "bot_kicked_or_blocked",
+      permanentReason: "bot_removed_or_blocked",
+      migrateToChatId: null,
+    };
+  }
+
+  if (statusCode === 400 && lowerDesc.includes("chat not found")) {
+    return {
+      isPermanent: true,
+      stopRetrying: true,
+      errorCategory: "chat_not_found",
       permanentReason: "bot_removed_or_blocked",
       migrateToChatId: null,
     };
@@ -105,8 +160,7 @@ const classifyTelegramApiFailure = (
 
   if (
     statusCode === 400 &&
-    (lowerDesc.includes("chat not found") ||
-      lowerDesc.includes("group chat was deactivated") ||
+    (lowerDesc.includes("group chat was deactivated") ||
       lowerDesc.includes("group chat was deleted") ||
       lowerDesc.includes("bot was kicked") ||
       lowerDesc.includes("bot can't initiate conversation") ||
@@ -114,13 +168,60 @@ const classifyTelegramApiFailure = (
   ) {
     return {
       isPermanent: true,
+      stopRetrying: true,
+      errorCategory: "bot_kicked_or_blocked",
       permanentReason: "bot_removed_or_blocked",
+      migrateToChatId: null,
+    };
+  }
+
+  if (
+    statusCode === 400 &&
+    (lowerDesc.includes("can't parse entities") ||
+      lowerDesc.includes("parse entities") ||
+      lowerDesc.includes("unsupported start tag") ||
+      lowerDesc.includes("unclosed start tag") ||
+      lowerDesc.includes("wrong entity"))
+  ) {
+    return {
+      isPermanent: true,
+      stopRetrying: true,
+      errorCategory: "invalid_message_html",
+      permanentReason: "invalid_message_html",
+      migrateToChatId: null,
+    };
+  }
+
+  if (
+    statusCode === 400 &&
+    (lowerDesc.includes("chat_id is empty") ||
+      lowerDesc.includes("invalid chat_id") ||
+      lowerDesc.includes("chat_id is invalid") ||
+      lowerDesc.includes("invalid peer"))
+  ) {
+    return {
+      isPermanent: true,
+      stopRetrying: true,
+      errorCategory: "invalid_chat_id",
+      permanentReason: "invalid_chat_id",
+      migrateToChatId: null,
+    };
+  }
+
+  if (statusCode === 400) {
+    return {
+      isPermanent: true,
+      stopRetrying: true,
+      errorCategory: "telegram_bad_request",
+      permanentReason: "telegram_bad_request",
       migrateToChatId: null,
     };
   }
 
   return {
     isPermanent: false,
+    stopRetrying: false,
+    errorCategory: "telegram_api_error",
     permanentReason: null,
     migrateToChatId: null,
   };
@@ -171,11 +272,15 @@ export const sendTelegramMessage = async ({
   chatId,
   text,
   parseMode = null,
+  replyMarkup = null,
 }) => {
   if (!isTelegramConfigured()) {
     return {
       ok: false,
       permanent: false,
+      stopRetrying: true,
+      errorCategory: "missing_bot_token",
+      permanentReason: "missing_bot_token",
       statusCode: 0,
       errorMessage: "Telegram bot configuration is missing.",
     };
@@ -191,6 +296,9 @@ export const sendTelegramMessage = async ({
     };
     if (parseMode) {
       payload.parse_mode = parseMode;
+    }
+    if (replyMarkup) {
+      payload.reply_markup = replyMarkup;
     }
 
     const response = await fetch(`${apiBaseUrl}/sendMessage`, {
@@ -219,9 +327,25 @@ export const sendTelegramMessage = async ({
         data?.parameters
       );
 
+      logger.warn(
+        {
+          component: "telegram",
+          event: "send_message_failed",
+          statusCode: response.status,
+          errorCategory: failureInfo.errorCategory,
+          permanent: failureInfo.isPermanent,
+          permanentReason: failureInfo.permanentReason,
+          retryAfterSeconds: data?.parameters?.retry_after || null,
+          isGroupChat: String(chatId).startsWith("-"),
+        },
+        description
+      );
+
       return {
         ok: false,
         permanent: failureInfo.isPermanent,
+        stopRetrying: Boolean(failureInfo.stopRetrying || failureInfo.isPermanent),
+        errorCategory: failureInfo.errorCategory,
         permanentReason: failureInfo.permanentReason,
         migrateToChatId: failureInfo.migrateToChatId,
         statusCode: response.status,
@@ -237,11 +361,32 @@ export const sendTelegramMessage = async ({
         : null,
     };
   } catch (error) {
+    const rawMsg = error?.message || "Network timeout";
+    const isTimeout =
+      error?.name === "TimeoutError" ||
+      error?.name === "AbortError" ||
+      /timeout|aborted/i.test(String(rawMsg));
+    const safeError = sanitizeTelegramError(rawMsg);
+
+    logger.warn(
+      {
+        component: "telegram",
+        event: "send_message_network_error",
+        errorCategory: isTimeout ? "network_timeout" : "network_error",
+        isGroupChat: String(chatId).startsWith("-"),
+        errMessage: safeError,
+      },
+      safeError
+    );
+
     return {
       ok: false,
       permanent: false,
+      stopRetrying: false,
+      errorCategory: isTimeout ? "network_timeout" : "network_error",
+      permanentReason: null,
       statusCode: 0,
-      errorMessage: sanitizeTelegramError(error?.message || "Network timeout"),
+      errorMessage: safeError,
     };
   }
 };
@@ -668,6 +813,18 @@ export const handleMyChatMemberUpdate = async (myChatMember) => {
       { new: true }
     );
 
+    logger.info(
+      {
+        component: "telegram",
+        event: "my_chat_member",
+        action: "marked_removed",
+        groupId: String(existing._id),
+        chatType,
+        newStatus,
+      },
+      "Marked Telegram group as removed via my_chat_member webhook update"
+    );
+
     return {
       handled: true,
       action: "marked_removed",
@@ -688,6 +845,19 @@ export const handleMyChatMemberUpdate = async (myChatMember) => {
       telegramUsername,
       source: "my_chat_member",
     });
+
+    logger.info(
+      {
+        component: "telegram",
+        event: "my_chat_member",
+        action: "recorded_membership",
+        groupId: group?._id ? String(group._id) : null,
+        chatType,
+        groupStatus: group?.status || null,
+        newStatus,
+      },
+      "Recorded Telegram group membership via my_chat_member webhook update"
+    );
 
     return {
       handled: true,
@@ -715,11 +885,78 @@ const handleGroupMessageCommand = async (message) => {
         { $set: { chatId: targetChatId, chatType: "supergroup", groupName } },
         { new: true }
       );
+      logger.info(
+        {
+          component: "telegram",
+          event: "group_migrated",
+          fromChatType: chatType,
+        },
+        "Migrated Telegram group to supergroup via migrate_to_chat_id"
+      );
       return { handled: true, action: "migrated_supergroup", chatId: targetChatId };
     }
   }
 
-  const text = typeof message?.text === "string" ? message.text.trim() : "";
+  if (message?.migrate_from_chat_id) {
+    const previousChatId = String(message.migrate_from_chat_id).trim();
+    if (previousChatId) {
+      const existingTarget = await TelegramGroup.findOne({ chatId });
+      if (!existingTarget) {
+        await TelegramGroup.findOneAndUpdate(
+          { chatId: previousChatId },
+          { $set: { chatId, chatType: "supergroup", groupName } },
+          { new: true }
+        );
+      }
+      return { handled: true, action: "migrated_supergroup", chatId };
+    }
+  }
+
+  // Fallback service-message discovery when Telegram delivers new_chat_members
+  // specifically for the configured MUKTIVA bot (stays pending until approved).
+  if (Array.isArray(message?.new_chat_members) && message.new_chat_members.length > 0) {
+    const { botUsername } = getTelegramConfig();
+    const botAdded = botUsername
+      ? message.new_chat_members.some(
+          (member) =>
+            member?.is_bot === true &&
+            typeof member?.username === "string" &&
+            member.username.toLowerCase() === botUsername.toLowerCase()
+        )
+      : false;
+
+    if (botAdded) {
+      const fromUser = message?.from;
+      const { group } = await ensurePendingGroupRecord({
+        chatId,
+        chatType,
+        groupName,
+        telegramUserId: fromUser?.id ? String(fromUser.id).trim() : null,
+        telegramUsername: normalizeTelegramUsername(fromUser?.username),
+        source: "new_chat_members",
+      });
+      logger.info(
+        {
+          component: "telegram",
+          event: "new_chat_members",
+          groupId: group?._id ? String(group._id) : null,
+          chatType,
+          groupStatus: group?.status || null,
+        },
+        "Discovered Telegram bot addition via new_chat_members service message"
+      );
+      return {
+        handled: true,
+        action: "recorded_membership_service_message",
+        group: sanitizeTelegramGroupForClient(group),
+      };
+    }
+  }
+
+  const text =
+    typeof message?.text === "string"
+      ? message.text.replace(/^[\u200B-\u200D\uFEFF]+/, "").trim()
+      : "";
   const parsed = parseGroupSlashCommand(text);
   if (!parsed) {
     return { handled: false, reason: "Ignored non-command group message" };
@@ -935,6 +1172,18 @@ const handleGroupMessageCommand = async (message) => {
       text: `✅ <b>Group Authorized &amp; Active</b>\n\n<b>${safeGroupName}</b> will now receive MUKTIVA new loan application notifications.`,
     });
 
+    logger.info(
+      {
+        component: "telegram",
+        event: "group_command",
+        command: "register",
+        outcome: "activated",
+        groupId: String((activated || group)?._id || ""),
+        chatType,
+      },
+      "Activated Telegram group via verified admin and linked Super Admin /register"
+    );
+
     return {
       handled: true,
       command: "register",
@@ -967,6 +1216,20 @@ const handleGroupMessageCommand = async (message) => {
     { _id: group._id },
     { $set: pendingUpdate },
     { new: true }
+  );
+
+  logger.info(
+    {
+      component: "telegram",
+      event: "group_command",
+      command: "register",
+      outcome: "pending_super_admin_approval",
+      groupId: String((pendingGroup || group)?._id || ""),
+      chatType,
+      groupAdminVerified: Boolean(auth.isGroupAdminVerified),
+      hasLinkedAdmin: Boolean(auth.linkedAdmin?._id),
+    },
+    "Telegram group /register recorded in pending state awaiting Super Admin approval"
   );
 
   await sendTelegramMessage({
@@ -1174,5 +1437,96 @@ export const updateTelegramGroupStatusBySuperAdmin = async ({
   return {
     previousStatus,
     group: sanitizeTelegramGroupForClient(updated || group),
+  };
+};
+
+/**
+ * Returns sanitized Super Admin diagnostics covering Telegram bot config status
+ * (without exposing secrets), discovered group status counts, and recent
+ * group delivery attempt summaries (without exposing customer PII).
+ */
+export const getTelegramGroupsDiagnosticsForSuperAdmin = async () => {
+  const { botUsername } = getTelegramConfig();
+
+  const [groups, recentDeliveries, deliveryAggregates] = await Promise.all([
+    TelegramGroup.find({}).sort({ createdAt: -1 }),
+    TelegramGroupNotification.find({})
+      .sort({ createdAt: -1 })
+      .limit(20)
+      .select(
+        "_id enquiryId referenceId telegramGroupId status errorMessage isPermanentFailure attempts sentAt createdAt"
+      ),
+    TelegramGroupNotification.aggregate([
+      {
+        $group: {
+          _id: "$status",
+          count: { $sum: 1 },
+        },
+      },
+    ]),
+  ]);
+
+  const groupSummary = {
+    total: groups.length,
+    active: 0,
+    activeEnabled: 0,
+    pending: 0,
+    disabled: 0,
+    removed: 0,
+  };
+
+  for (const grp of groups) {
+    if (grp.status === "active") {
+      groupSummary.active += 1;
+      if (grp.notificationsEnabled) groupSummary.activeEnabled += 1;
+    } else if (grp.status === "pending") {
+      groupSummary.pending += 1;
+    } else if (grp.status === "disabled") {
+      groupSummary.disabled += 1;
+    } else if (grp.status === "removed") {
+      groupSummary.removed += 1;
+    }
+  }
+
+  const deliverySummary = {
+    total: 0,
+    sent: 0,
+    failed: 0,
+    pending: 0,
+  };
+
+  for (const entry of deliveryAggregates || []) {
+    const count = Number(entry?.count) || 0;
+    deliverySummary.total += count;
+    if (entry?._id === "sent") deliverySummary.sent = count;
+    else if (entry?._id === "failed") deliverySummary.failed = count;
+    else if (entry?._id === "pending") deliverySummary.pending = count;
+  }
+
+  return {
+    config: {
+      botConfigured: isTelegramConfigured(),
+      webhookSecretConfigured: isWebhookSecretConfigured(),
+      botUsername: botUsername || null,
+      expectedAllowedUpdates: [...TELEGRAM_ALLOWED_UPDATES],
+    },
+    groups: {
+      summary: groupSummary,
+      items: groups.map(sanitizeTelegramGroupForClient),
+    },
+    deliveries: {
+      summary: deliverySummary,
+      recent: recentDeliveries.map((item) => ({
+        id: item._id,
+        referenceId: item.referenceId,
+        telegramGroupId: item.telegramGroupId,
+        status: item.status,
+        errorMessage: item.errorMessage || null,
+        isPermanentFailure: Boolean(item.isPermanentFailure),
+        attempts: item.attempts || 0,
+        sentAt: item.sentAt || null,
+        createdAt: item.createdAt || null,
+      })),
+    },
   };
 };
