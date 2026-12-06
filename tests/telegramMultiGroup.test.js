@@ -76,6 +76,7 @@ const ORIGINAL_METHODS = {
   GroupNotifFind: TelegramGroupNotification.find,
   GroupNotifFindOne: TelegramGroupNotification.findOne,
   GroupNotifCreate: TelegramGroupNotification.create,
+  GroupNotifFindOneAndUpdate: TelegramGroupNotification.findOneAndUpdate,
   GroupNotifFindByIdAndUpdate: TelegramGroupNotification.findByIdAndUpdate,
   GroupNotifAggregate: TelegramGroupNotification.aggregate,
   NotifFindOne: Notification.findOne,
@@ -248,6 +249,7 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
       TELEGRAM_WEBHOOK_SECRET: "strong-multi-group-webhook-secret-998877",
       FRONTEND_URL: "https://lead-generation-clinet.vercel.app",
     };
+    delete process.env.TELEGRAM_GROUP_CHAT_ID;
 
     setMockReadyState(1);
 
@@ -405,7 +407,9 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
         state.groupDeliveries.some(
           (d) =>
             d.idempotencyKey === doc.idempotencyKey ||
-            (String(d.enquiryId) === String(doc.enquiryId) &&
+            (doc.telegramGroupId != null &&
+              d.telegramGroupId != null &&
+              String(d.enquiryId) === String(doc.enquiryId) &&
               String(d.telegramGroupId) === String(doc.telegramGroupId))
         )
       ) {
@@ -425,6 +429,15 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
       const target = state.groupDeliveries.find(
         (d) => String(d._id) === String(id)
       );
+      if (!target) return null;
+      if (update.$set) Object.assign(target, update.$set);
+      return target;
+    };
+    TelegramGroupNotification.findOneAndUpdate = async (
+      filter = {},
+      update = {}
+    ) => {
+      const target = state.groupDeliveries.find((d) => matchesFilter(d, filter));
       if (!target) return null;
       if (update.$set) Object.assign(target, update.$set);
       return target;
@@ -562,6 +575,8 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
     TelegramGroupNotification.find = ORIGINAL_METHODS.GroupNotifFind;
     TelegramGroupNotification.findOne = ORIGINAL_METHODS.GroupNotifFindOne;
     TelegramGroupNotification.create = ORIGINAL_METHODS.GroupNotifCreate;
+    TelegramGroupNotification.findOneAndUpdate =
+      ORIGINAL_METHODS.GroupNotifFindOneAndUpdate;
     TelegramGroupNotification.findByIdAndUpdate =
       ORIGINAL_METHODS.GroupNotifFindByIdAndUpdate;
     TelegramGroupNotification.aggregate = ORIGINAL_METHODS.GroupNotifAggregate;
@@ -588,13 +603,13 @@ describe("MUKTIVA Dynamic Multi-Group Telegram Notification System", () => {
   });
 
   it("1, 2, 6, 7 & 18. persists group via my_chat_member cleanly, validates schema/indexes, and rejects duplicates & hardcoded IDs", async () => {
-    // 1. Verify zero hardcoded group IDs exist anywhere in source, .env.example, or client
+    // 1. Verify zero hardcoded group IDs exist anywhere in environment defaults or .env.example
     assert.equal(process.env.TELEGRAM_GROUP_CHAT_ID, undefined);
     const envExample = fs.readFileSync(
       path.join(SERVER_ROOT, ".env.example"),
       "utf8"
     );
-    assert.equal(envExample.includes("TELEGRAM_GROUP_CHAT_ID"), false);
+    assert.equal(/TELEGRAM_GROUP_CHAT_ID\s*=\s*-?\d+/.test(envExample), false);
     assert.deepEqual(TELEGRAM_ALLOWED_UPDATES, ["message", "my_chat_member"]);
 
     // 2. Bot added to a supergroup via my_chat_member -> recorded as pending (NOT active)

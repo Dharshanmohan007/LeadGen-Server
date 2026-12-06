@@ -21,6 +21,12 @@ const telegramGroupNotificationSchema = new mongoose.Schema(
     telegramGroupId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "TelegramGroup",
+      default: null,
+    },
+    deliverySource: {
+      type: String,
+      enum: ["static_env", "dynamic_group"],
+      default: "dynamic_group",
       required: true,
     },
     telegramChatId: {
@@ -76,7 +82,11 @@ const telegramGroupNotificationSchema = new mongoose.Schema(
 
 telegramGroupNotificationSchema.index(
   { enquiryId: 1, telegramGroupId: 1 },
-  { unique: true }
+  {
+    name: "enquiryId_telegramGroupId_partial_uidx",
+    unique: true,
+    partialFilterExpression: { telegramGroupId: { $type: "objectId" } },
+  }
 );
 telegramGroupNotificationSchema.index({ referenceId: 1, createdAt: -1 });
 

@@ -76,6 +76,7 @@ function assertValidTelegramHtml(html) {
 
 beforeEach(() => {
   process.env = { ...SAVED_ENV, NODE_ENV: "test" };
+  delete process.env.TELEGRAM_GROUP_CHAT_ID;
 });
 
 afterEach(() => {

@@ -9,6 +9,7 @@
 
 const TELEGRAM_API_BASE = "https://api.telegram.org";
 const DEFAULT_FRONTEND_ORIGIN = "http://localhost:5173";
+const TELEGRAM_GROUP_CHAT_ID_REGEX = /^-[1-9]\d{0,31}$/;
 
 export const TELEGRAM_ALLOWED_UPDATES = Object.freeze([
   "message",
@@ -53,6 +54,7 @@ const resolveSafeFrontendBaseUrl = (rawOriginList) => {
     .map((entry) => entry.trim().replace(/\/+$/, ""))
     .filter(Boolean);
 
+  const validOrigins = [];
   for (const entry of entries) {
     if (/[<>"'\s]/.test(entry)) continue;
     try {
@@ -63,20 +65,71 @@ const resolveSafeFrontendBaseUrl = (rawOriginList) => {
         !parsed.username &&
         !parsed.password
       ) {
-        return parsed.origin;
+        validOrigins.push({
+          origin: parsed.origin,
+          isPublicHttps:
+            parsed.protocol === "https:" &&
+            !/^(localhost|127\.0\.0\.1|\[::1\])$/i.test(parsed.hostname),
+        });
       }
     } catch {
       // Skip invalid entries
     }
   }
 
+  const preferredPublicHttps = validOrigins.find((item) => item.isPublicHttps);
+  if (preferredPublicHttps) return preferredPublicHttps.origin;
+  if (validOrigins.length > 0) return validOrigins[0].origin;
+
   return DEFAULT_FRONTEND_ORIGIN;
+};
+
+/**
+ * Validates and normalizes `TELEGRAM_GROUP_CHAT_ID` from environment configuration.
+ * Telegram groups and supergroups always use negative numeric chat IDs.
+ * Never logs or echoes raw group IDs in error strings.
+ */
+export const resolveStaticGroupChatId = (
+  rawGroupChatId = process.env.TELEGRAM_GROUP_CHAT_ID
+) => {
+  if (typeof rawGroupChatId !== "string") {
+    return {
+      groupChatId: "",
+      groupChatIdConfigured: false,
+      groupChatIdInvalid: false,
+    };
+  }
+
+  const trimmed = rawGroupChatId.trim();
+  if (!trimmed) {
+    return {
+      groupChatId: "",
+      groupChatIdConfigured: false,
+      groupChatIdInvalid: false,
+    };
+  }
+
+  if (!TELEGRAM_GROUP_CHAT_ID_REGEX.test(trimmed)) {
+    return {
+      groupChatId: "",
+      groupChatIdConfigured: false,
+      groupChatIdInvalid: true,
+    };
+  }
+
+  return {
+    groupChatId: trimmed,
+    groupChatIdConfigured: true,
+    groupChatIdInvalid: false,
+  };
 };
 
 export const getTelegramConfig = () => {
   const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim() || "";
   const botUsername = process.env.TELEGRAM_BOT_USERNAME?.trim().replace(/^@/, "") || "";
   const webhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim() || "";
+  const { groupChatId, groupChatIdConfigured, groupChatIdInvalid } =
+    resolveStaticGroupChatId(process.env.TELEGRAM_GROUP_CHAT_ID);
   const frontendUrl = resolveSafeFrontendBaseUrl(
     process.env.FRONTEND_URL || process.env.CLIENT_URL || DEFAULT_FRONTEND_ORIGIN
   );
@@ -97,6 +150,9 @@ export const getTelegramConfig = () => {
     botToken,
     botUsername,
     webhookSecret,
+    groupChatId,
+    groupChatIdConfigured,
+    groupChatIdInvalid,
     frontendUrl,
     dsaDashboardUrl,
     adminDashboardUrl,
@@ -107,6 +163,16 @@ export const getTelegramConfig = () => {
 export const isTelegramConfigured = () => {
   const { botToken, botUsername } = getTelegramConfig();
   return Boolean(botToken && botUsername);
+};
+
+export const isTelegramSendConfigured = () => {
+  const { botToken } = getTelegramConfig();
+  return Boolean(botToken);
+};
+
+export const isStaticGroupConfigured = () => {
+  const { botToken, groupChatIdConfigured } = getTelegramConfig();
+  return Boolean(botToken && groupChatIdConfigured);
 };
 
 export const isWebhookSecretConfigured = () => {

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import {
   getTelegramConfig,
   isTelegramConfigured,
+  isTelegramSendConfigured,
   isWebhookSecretConfigured,
   TELEGRAM_ALLOWED_UPDATES,
 } from "../../config/telegram.config.js";
@@ -274,7 +275,7 @@ export const sendTelegramMessage = async ({
   parseMode = null,
   replyMarkup = null,
 }) => {
-  if (!isTelegramConfigured()) {
+  if (!isTelegramSendConfigured()) {
     return {
       ok: false,
       permanent: false,
@@ -534,7 +535,7 @@ export const disconnectTelegramForAdmin = async (adminId) => {
  * can require explicit MUKTIVA Super Admin approval instead of auto-activating.
  */
 export const getChatMemberFromTelegram = async ({ chatId, userId }) => {
-  if (!isTelegramConfigured()) {
+  if (!isTelegramSendConfigured()) {
     return {
       ok: false,
       requiresSuperAdminFallback: true,
@@ -1446,7 +1447,8 @@ export const updateTelegramGroupStatusBySuperAdmin = async ({
  * group delivery attempt summaries (without exposing customer PII).
  */
 export const getTelegramGroupsDiagnosticsForSuperAdmin = async () => {
-  const { botUsername } = getTelegramConfig();
+  const { botUsername, groupChatIdConfigured, groupChatIdInvalid } =
+    getTelegramConfig();
 
   const [groups, recentDeliveries, deliveryAggregates] = await Promise.all([
     TelegramGroup.find({}).sort({ createdAt: -1 }),
@@ -1454,7 +1456,7 @@ export const getTelegramGroupsDiagnosticsForSuperAdmin = async () => {
       .sort({ createdAt: -1 })
       .limit(20)
       .select(
-        "_id enquiryId referenceId telegramGroupId status errorMessage isPermanentFailure attempts sentAt createdAt"
+        "_id enquiryId referenceId telegramGroupId deliverySource status errorMessage isPermanentFailure attempts sentAt createdAt"
       ),
     TelegramGroupNotification.aggregate([
       {
@@ -1507,6 +1509,8 @@ export const getTelegramGroupsDiagnosticsForSuperAdmin = async () => {
     config: {
       botConfigured: isTelegramConfigured(),
       webhookSecretConfigured: isWebhookSecretConfigured(),
+      staticGroupConfigured: Boolean(groupChatIdConfigured),
+      staticGroupInvalid: Boolean(groupChatIdInvalid),
       botUsername: botUsername || null,
       expectedAllowedUpdates: [...TELEGRAM_ALLOWED_UPDATES],
     },
@@ -1519,7 +1523,8 @@ export const getTelegramGroupsDiagnosticsForSuperAdmin = async () => {
       recent: recentDeliveries.map((item) => ({
         id: item._id,
         referenceId: item.referenceId,
-        telegramGroupId: item.telegramGroupId,
+        telegramGroupId: item.telegramGroupId || null,
+        deliverySource: item.deliverySource || "dynamic_group",
         status: item.status,
         errorMessage: item.errorMessage || null,
         isPermanentFailure: Boolean(item.isPermanentFailure),

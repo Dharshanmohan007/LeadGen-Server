@@ -184,7 +184,9 @@ export const validateEnv = (env = process.env) => {
   const botToken = env.TELEGRAM_BOT_TOKEN?.trim() || "";
   const botUsername = env.TELEGRAM_BOT_USERNAME?.trim() || "";
   const webhookSecret = env.TELEGRAM_WEBHOOK_SECRET?.trim() || "";
-  const hasAnyTelegram = Boolean(botToken || botUsername || webhookSecret);
+  const groupChatId = env.TELEGRAM_GROUP_CHAT_ID?.trim() || "";
+  const validGroupChatId = /^-[1-9]\d{0,31}$/.test(groupChatId);
+  const hasAnyTelegram = Boolean(botToken || botUsername || webhookSecret || groupChatId);
 
   if (botToken) {
     if (!/^\d+:[A-Za-z0-9_-]{20,}$/.test(botToken) || containsPlaceholder(botToken)) {
@@ -202,6 +204,12 @@ export const validateEnv = (env = process.env) => {
         "TELEGRAM_WEBHOOK_SECRET must be a strong secret of at least 16 characters."
       );
     }
+  }
+
+  if (groupChatId && !validGroupChatId) {
+    warnings.push(
+      "TELEGRAM_GROUP_CHAT_ID is invalid (must be a negative numeric Telegram group chat ID); static group delivery will be skipped."
+    );
   }
 
   if (hasAnyTelegram && (!botToken || !botUsername || !webhookSecret)) {
@@ -244,6 +252,7 @@ export const validateEnv = (env = process.env) => {
       isProduction: isProd,
       configuredOriginCount: allConfiguredOrigins.length,
       telegramConfigured: Boolean(botToken && botUsername && webhookSecret),
+      staticTelegramGroupConfigured: Boolean(botToken && validGroupChatId),
       smtpConfigured: Boolean(smtpHost),
     },
   };
