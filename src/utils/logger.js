@@ -26,7 +26,8 @@ export const redactSensitiveText = (input) => {
     .replace(/mongodb(\+srv)?:\/\/[^/\s@]+@/gi, "mongodb$1://[REDACTED]@")
     .replace(/bot[0-9]+:[A-Za-z0-9_-]+/gi, "bot[REDACTED]")
     .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]")
-    .replace(/(muktiva_session=)[^;\s]+/gi, "$1[REDACTED]")
+    .replace(/(muktiva_(?:customer_)?session=)[^;\s]+/gi, "$1[REDACTED]")
+    .replace(/\b[A-Z]{5}\d{4}[A-Z]\b/gi, "[REDACTED_PAN]")
     .slice(0, 1000);
 };
 
@@ -62,6 +63,14 @@ const SENSITIVE_META_KEYS = new Set([
   "name",
   "pan",
   "aadhaar",
+  "otp",
+  "otpcode",
+  "signedurl",
+  "uploadurl",
+  "downloadurl",
+  "storagekey",
+  "filecontent",
+  "magicbyteshex",
 ]);
 
 /**
@@ -146,6 +155,13 @@ const logger = pino({
       "body.income",
       "body.amount",
       "body.name",
+      "body.pan",
+      "body.otp",
+      "body.magicBytesHex",
+      "*.otp",
+      "*.pan",
+      "*.signedUrl",
+      "*.storageKey",
     ],
     censor: "[REDACTED]",
   },

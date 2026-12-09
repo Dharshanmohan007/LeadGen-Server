@@ -24,6 +24,22 @@ import {
 } from "../audit/audit.validator.js";
 import { sanitizeUserForClient } from "../auth/auth.service.js";
 import {
+  adminDocumentReviewParamSchema,
+  createAdminDocumentRequestSchema,
+  customerDocumentParamSchema,
+  reviewAdminDocumentSchema,
+} from "../customer/customer.validator.js";
+import {
+  createEnquiryDocumentRequestHandler,
+  getAdminEnquiryDocumentDownloadHandler,
+  listEnquiryDocumentRequestsHandler,
+  reviewEnquiryDocumentRequestHandler,
+} from "../dsa/dsa.controller.js";
+import {
+  dsaEnquiryDetailQuerySchema,
+  dsaEnquiryIdParamSchema,
+} from "../dsa/dsa.validator.js";
+import {
   getTelegramGroupsDiagnosticsForSuperAdmin,
   listTelegramGroupsForSuperAdmin,
   updateTelegramGroupStatusBySuperAdmin,
@@ -347,6 +363,34 @@ router.patch(
       data: { group: result.group },
     });
   }
+);
+
+// Super Admin document workflow access & signed inspection routes
+router.get(
+  "/enquiries/:id/document-requests",
+  validateParams(dsaEnquiryIdParamSchema),
+  validateQuery(dsaEnquiryDetailQuerySchema),
+  listEnquiryDocumentRequestsHandler
+);
+router.post(
+  "/enquiries/:id/document-requests",
+  validateParams(dsaEnquiryIdParamSchema),
+  validateQuery(dsaEnquiryDetailQuerySchema),
+  validateBody(createAdminDocumentRequestSchema),
+  createEnquiryDocumentRequestHandler
+);
+router.patch(
+  "/enquiries/:id/document-requests/:requestId/review",
+  validateParams(adminDocumentReviewParamSchema),
+  validateQuery(dsaEnquiryDetailQuerySchema),
+  validateBody(reviewAdminDocumentSchema),
+  reviewEnquiryDocumentRequestHandler
+);
+router.get(
+  "/enquiries/:id/documents/:docId/download-url",
+  validateParams(customerDocumentParamSchema),
+  validateQuery(dsaEnquiryDetailQuerySchema),
+  getAdminEnquiryDocumentDownloadHandler
 );
 
 export default router;

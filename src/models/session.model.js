@@ -15,11 +15,16 @@ const sessionSchema = new mongoose.Schema(
     userId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
-      required: true,
+      default: null,
+    },
+    customerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Customer",
+      default: null,
     },
     role: {
       type: String,
-      enum: ["dsa", "super_admin"],
+      enum: ["dsa", "super_admin", "customer"],
       required: true,
     },
     rememberMe: {
@@ -43,6 +48,7 @@ const sessionSchema = new mongoose.Schema(
 
 sessionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 sessionSchema.index({ userId: 1 });
+sessionSchema.index({ customerId: 1 });
 
 const Session = mongoose.model("Session", sessionSchema);
 

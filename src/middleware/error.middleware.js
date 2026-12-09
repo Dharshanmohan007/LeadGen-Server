@@ -98,8 +98,9 @@ const errorHandler = (err, req, res, next) => {
     message = "A conflicting record already exists. Please try submitting again.";
   }
 
-  // Handle MongoDB connection / timeout failures safely
-  if (isDatabaseConnectivityError(err) || statusCode === 503) {
+  // Handle MongoDB connection / timeout failures safely without clobbering
+  // explicit non-DB 503 error codes (e.g., OTP_PROVIDER_NOT_CONFIGURED, STORAGE_NOT_CONFIGURED)
+  if (isDatabaseConnectivityError(err) || (statusCode === 503 && !err.errorCode)) {
     statusCode = 503;
     errorCode = "DATABASE_UNAVAILABLE";
     message =
@@ -115,7 +116,7 @@ const errorHandler = (err, req, res, next) => {
   } else if (statusCode === 403) {
     errorCode = err.errorCode || "FORBIDDEN";
   } else if (statusCode === 429) {
-    errorCode = "RATE_LIMITED";
+    errorCode = err.errorCode || "RATE_LIMITED";
   }
 
   const requestMeta = {

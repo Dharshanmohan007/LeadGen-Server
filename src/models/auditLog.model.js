@@ -1,6 +1,12 @@
 import mongoose from "mongoose";
 
-export const AUDIT_EVENT_CATEGORIES = ["auth", "account", "security"];
+export const AUDIT_EVENT_CATEGORIES = [
+  "auth",
+  "account",
+  "security",
+  "enquiry",
+  "document",
+];
 
 export const AUDIT_EVENT_OUTCOMES = ["success", "failure"];
 
@@ -14,6 +20,20 @@ export const AUDIT_EVENT_TYPES = [
   "auth.password_reset_complete",
   "auth.session_expired",
   "auth.session_revoked",
+  // Customer OTP & application lifecycle
+  "customer.otp_sent",
+  "customer.otp_verified",
+  "customer.otp_failed",
+  "customer.logout",
+  "customer.enquiry_submitted",
+  "customer.cibil_checked",
+  // Document request & review lifecycle
+  "document.requested",
+  "document.upload_initiated",
+  "document.uploaded",
+  "document.viewed",
+  "document.reviewed",
+  "document.deleted",
   // Account administration lifecycle
   "account.dsa_created",
   "account.dsa_approved",
@@ -62,7 +82,7 @@ const auditLogSchema = new mongoose.Schema(
     },
     actorRole: {
       type: String,
-      enum: ["dsa", "super_admin", "anonymous", "unknown"],
+      enum: ["dsa", "super_admin", "customer", "anonymous", "unknown"],
       default: "anonymous",
     },
     targetUserId: {

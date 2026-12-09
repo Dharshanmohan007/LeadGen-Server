@@ -10,6 +10,8 @@ import {
   validateQuery,
 } from "../../middleware/validate.middleware.js";
 import {
+  createEnquiryDocumentRequestHandler,
+  getAdminEnquiryDocumentDownloadHandler,
   getDashboardRecentEnquiries,
   getDashboardStats,
   getEnquiryBySourceAndId,
@@ -18,12 +20,20 @@ import {
   getUnreadNotificationCount,
   listBankRejectedEnquiries,
   listCibilEnquiries,
+  listEnquiryDocumentRequestsHandler,
   listWebsiteEnquiries,
   markAllNotificationsRead,
   markNotificationRead,
   patchEnquiryBySourceAndId,
   patchProfile,
+  reviewEnquiryDocumentRequestHandler,
 } from "./dsa.controller.js";
+import {
+  adminDocumentReviewParamSchema,
+  createAdminDocumentRequestSchema,
+  customerDocumentParamSchema,
+  reviewAdminDocumentSchema,
+} from "../customer/customer.validator.js";
 import {
   dsaDashboardStatsQuerySchema,
   dsaEnquiryDetailQuerySchema,
@@ -147,6 +157,34 @@ router.patch(
   validateQuery(dsaEnquiryDetailQuerySchema),
   validateBody(updateDsaEnquirySchema),
   patchEnquiryBySourceAndId(null)
+);
+
+// Post-review document request, review & signed download workflows
+router.get(
+  "/enquiries/:id/document-requests",
+  validateParams(dsaEnquiryIdParamSchema),
+  validateQuery(dsaEnquiryDetailQuerySchema),
+  listEnquiryDocumentRequestsHandler
+);
+router.post(
+  "/enquiries/:id/document-requests",
+  validateParams(dsaEnquiryIdParamSchema),
+  validateQuery(dsaEnquiryDetailQuerySchema),
+  validateBody(createAdminDocumentRequestSchema),
+  createEnquiryDocumentRequestHandler
+);
+router.patch(
+  "/enquiries/:id/document-requests/:requestId/review",
+  validateParams(adminDocumentReviewParamSchema),
+  validateQuery(dsaEnquiryDetailQuerySchema),
+  validateBody(reviewAdminDocumentSchema),
+  reviewEnquiryDocumentRequestHandler
+);
+router.get(
+  "/enquiries/:id/documents/:docId/download-url",
+  validateParams(customerDocumentParamSchema),
+  validateQuery(dsaEnquiryDetailQuerySchema),
+  getAdminEnquiryDocumentDownloadHandler
 );
 
 export default router;

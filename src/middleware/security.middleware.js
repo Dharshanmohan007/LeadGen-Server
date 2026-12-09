@@ -5,7 +5,11 @@ import {
   recordAuditEvent,
 } from "../modules/audit/audit.service.js";
 import { isProductionRuntime } from "../utils/logger.js";
-import { parseCookies, SESSION_COOKIE_NAME } from "./auth.middleware.js";
+import {
+  CUSTOMER_SESSION_COOKIE_NAME,
+  parseCookies,
+  SESSION_COOKIE_NAME,
+} from "./auth.middleware.js";
 
 export const DEPLOYED_FRONTEND_ORIGIN = "https://lead-generation-clinet.vercel.app";
 
@@ -18,12 +22,14 @@ const SAFE_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 const BODYLESS_MUTATION_PATHS = new Set([
   "/api/auth/logout",
+  "/api/customer/auth/logout",
   "/api/telegram/link",
   "/api/telegram/disconnect",
   "/api/dsa/notifications/read-all",
 ]);
 
 const NOTIFICATION_READ_PATH_REGEX = /^\/api\/dsa\/notifications\/[^/]+\/read$/;
+const CUSTOMER_DOC_COMPLETE_REGEX = /^\/api\/customer\/applications\/[^/]+\/documents\/[^/]+\/complete$/;
 
 export const normalizeOrigin = (origin) =>
   typeof origin === "string" ? origin.trim().replace(/\/+$/, "") : "";
@@ -79,11 +85,13 @@ const getCleanRequestPath = (req) =>
 
 const isBodylessMutationPath = (cleanPath) =>
   BODYLESS_MUTATION_PATHS.has(cleanPath) ||
-  NOTIFICATION_READ_PATH_REGEX.test(cleanPath);
+  NOTIFICATION_READ_PATH_REGEX.test(cleanPath) ||
+  CUSTOMER_DOC_COMPLETE_REGEX.test(cleanPath);
 
 const isProtectedMutationPath = (cleanPath) =>
   cleanPath.startsWith("/api/dsa") ||
   cleanPath.startsWith("/api/super-admin") ||
+  cleanPath.startsWith("/api/customer") ||
   cleanPath === "/api/auth/change-password" ||
   cleanPath === "/api/auth/logout" ||
   (cleanPath.startsWith("/api/telegram") &&
@@ -338,7 +346,9 @@ export const csrfAndContentTypeProtection = (req, res, next) => {
   const rawOrigin = req.get?.("origin");
   const rawReferer = req.get?.("referer");
   const cookies = parseCookies(req.headers?.cookie);
-  const hasSessionCookie = Boolean(cookies[SESSION_COOKIE_NAME]);
+  const hasSessionCookie = Boolean(
+    cookies[SESSION_COOKIE_NAME] || cookies[CUSTOMER_SESSION_COOKIE_NAME]
+  );
 
   if (rawOrigin !== undefined) {
     const normalizedOrigin = normalizeOrigin(rawOrigin);

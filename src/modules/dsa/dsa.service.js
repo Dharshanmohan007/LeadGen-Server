@@ -9,6 +9,7 @@ import Enquiry, { ENQUIRY_STATUS_VALUES } from "../../models/enquiry.model.js";
 import User from "../../models/user.model.js";
 import { recordAuditEvent } from "../audit/audit.service.js";
 import { sanitizeUserForClient } from "../auth/auth.service.js";
+import { notifyCustomerApplicationEvent } from "../customer/customerNotification.service.js";
 import {
   EMPLOYMENT_TYPES,
   LOAN_PURPOSE_OPTIONS,
@@ -233,10 +234,17 @@ export const getDsaDashboardStats = async (period = "daily") => {
 
   const statusTotals = {
     new: 0,
+    initial_review: 0,
     contacted: 0,
     in_progress: 0,
     follow_up_required: 0,
     qualified: 0,
+    documents_requested: 0,
+    documents_submitted: 0,
+    documents_under_review: 0,
+    reupload_required: 0,
+    documents_verified: 0,
+    referred_to_lender: 0,
     converted: 0,
     rejected: 0,
     closed: 0,
@@ -331,6 +339,17 @@ export const getDsaDashboardStats = async (period = "daily") => {
             },
           ]
         : []),
+      ...[
+        { status: "initial_review", label: "Initial Review" },
+        { status: "documents_requested", label: "Documents Requested" },
+        { status: "documents_submitted", label: "Documents Submitted" },
+        { status: "documents_under_review", label: "Documents Under Review" },
+        { status: "reupload_required", label: "Re-upload Required" },
+        { status: "documents_verified", label: "Documents Verified" },
+        { status: "referred_to_lender", label: "Referred to Lender" },
+      ]
+        .filter((item) => statusTotals[item.status] > 0)
+        .map((item) => ({ ...item, count: statusTotals[item.status] })),
     ],
     period: safePeriod,
     trend: Array.from(bucketMap.values()),
@@ -580,7 +599,9 @@ export const updateEnquiryByDsa = async ({ id, source, payload, actor }) => {
     }
   });
 
+  let statusChangedTo = null;
   if (payload.status && payload.status !== doc.status) {
+    statusChangedTo = payload.status;
     doc.statusHistory.push({
       fromStatus: doc.status,
       toStatus: payload.status,
@@ -607,6 +628,26 @@ export const updateEnquiryByDsa = async ({ id, source, payload, actor }) => {
   }
 
   await doc.save();
+
+  if (statusChangedTo && doc.customerId) {
+    const labelMap = {
+      initial_review: "Application moved to initial review",
+      contacted: "Team reached out regarding your enquiry",
+      qualified: "Enquiry marked suitable for further assessment",
+      referred_to_lender: "Application shared for lender assessment",
+      converted: "Final lender decision recorded: Approved",
+      rejected: "Application status updated by lender",
+      closed: "Application closed",
+    };
+    await notifyCustomerApplicationEvent({
+      customerId: doc.customerId,
+      enquiryId: doc._id,
+      referenceId: doc.referenceId,
+      eventType: "status_updated",
+      title: labelMap[statusChangedTo] || "Application status updated",
+      message: `Your application (${doc.referenceId}) status is now updated.`,
+    });
+  }
 
   return {
     ...doc.toObject(),

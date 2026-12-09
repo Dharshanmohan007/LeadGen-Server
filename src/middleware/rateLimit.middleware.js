@@ -105,6 +105,38 @@ export const RATE_LIMIT_POLICIES = Object.freeze({
     message:
       "Too many unauthorized requests from this IP address. Please sign in and try again later.",
   },
+  otpSend: {
+    identifier: "customer-otp-send",
+    windowMs: FIFTEEN_MINUTES_MS,
+    limit: 6,
+    keyType: "ip",
+    message:
+      "Too many OTP requests from this IP address. Please wait 15 minutes before requesting another code.",
+  },
+  otpVerify: {
+    identifier: "customer-otp-verify",
+    windowMs: FIFTEEN_MINUTES_MS,
+    limit: 15,
+    keyType: "ip",
+    message:
+      "Too many OTP verification attempts from this IP address. Please wait 15 minutes and try again.",
+  },
+  customerPortal: {
+    identifier: "customer-portal",
+    windowMs: FIFTEEN_MINUTES_MS,
+    limit: 120,
+    keyType: "customerOrIp",
+    message:
+      "Too many application requests in a short period. Please wait a moment and try again.",
+  },
+  documentUpload: {
+    identifier: "customer-document-upload",
+    windowMs: FIFTEEN_MINUTES_MS,
+    limit: 30,
+    keyType: "customerOrIp",
+    message:
+      "Too many document upload attempts in a short period. Please wait a few minutes and try again.",
+  },
 });
 
 const registeredStores = [];
@@ -136,7 +168,7 @@ const ipOnlyKeyGenerator = (req) => {
 };
 
 const userOrIpKeyGenerator = (req) => {
-  const userId = req.user?._id || req.user?.id;
+  const userId = req.user?._id || req.user?.id || req.customer?._id || req.customer?.id;
   if (userId) {
     return `user:${String(userId)}`;
   }
@@ -178,7 +210,9 @@ export const createApiRateLimiter = ({
     skipSuccessfulRequests,
     ...(requestWasSuccessful ? { requestWasSuccessful } : {}),
     keyGenerator:
-      keyType === "userOrIp" ? userOrIpKeyGenerator : ipOnlyKeyGenerator,
+      keyType === "userOrIp" || keyType === "customerOrIp"
+        ? userOrIpKeyGenerator
+        : ipOnlyKeyGenerator,
     skip: (req) => req.method === "OPTIONS",
     handler: (req, res, next, optionsUsed) => {
       const retryAfterHeader = res.getHeader("Retry-After");
@@ -232,6 +266,16 @@ export const telegramAdminLimiter = createApiRateLimiter(
 );
 export const telegramWebhookLimiter = createApiRateLimiter(
   RATE_LIMIT_POLICIES.telegramWebhook
+);
+export const otpSendLimiter = createApiRateLimiter(RATE_LIMIT_POLICIES.otpSend);
+export const otpVerifyLimiter = createApiRateLimiter(
+  RATE_LIMIT_POLICIES.otpVerify
+);
+export const customerPortalLimiter = createApiRateLimiter(
+  RATE_LIMIT_POLICIES.customerPortal
+);
+export const documentUploadLimiter = createApiRateLimiter(
+  RATE_LIMIT_POLICIES.documentUpload
 );
 
 /**

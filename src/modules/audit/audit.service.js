@@ -15,6 +15,7 @@ const DEFAULT_MODEL_CREATE = AuditLog.create;
 const ALLOWED_ACTOR_ROLES = new Set([
   "dsa",
   "super_admin",
+  "customer",
   "anonymous",
   "unknown",
 ]);
@@ -39,15 +40,26 @@ export const ALLOWED_AUDIT_META_KEYS = new Set([
   "attemptedRoles",
   "providerConfigured",
   "hadActiveSession",
+  "referenceId",
+  "documentType",
+  "version",
+  "reviewStatus",
+  "cibilStatus",
+  "channel",
+  "stage",
+  "mimeType",
+  "size",
 ]);
 
 const FORBIDDEN_VALUE_PATTERNS = [
   /@/,
   /\b[6-9]\d{9}\b/,
+  /\b[A-Z]{5}\d{4}[A-Z]\b/i,
   /\bbearer\s+\S+/i,
   /mongodb(?:\+srv)?:\/\//i,
   /bot\d+:[A-Za-z0-9_-]+/i,
   /muktiva_session=/i,
+  /muktiva_customer_session=/i,
 ];
 
 const sanitizeMetaString = (value) => {

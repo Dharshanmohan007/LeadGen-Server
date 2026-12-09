@@ -1,5 +1,11 @@
 import { extractRequestAuditContext } from "../audit/audit.service.js";
 import {
+  createDocumentRequestByAdmin,
+  getAdminDocumentDownloadLink,
+  listDocumentRequestsByAdmin,
+  reviewDocumentRequestByAdmin,
+} from "../customer/document.service.js";
+import {
   getUnreadCountForAdmin,
   listPortalNotificationsForAdmin,
   markAllPortalNotificationsRead,
@@ -136,4 +142,62 @@ export const markAllNotificationsRead = async (req, res) => {
     message: "All notifications marked as read.",
     data,
   });
+};
+
+export const listEnquiryDocumentRequestsHandler = async (req, res) => {
+  const params = req.validatedParams || req.params;
+  const query = req.validatedQuery || req.query;
+  const data = await listDocumentRequestsByAdmin({
+    id: params.id,
+    source: query.source || null,
+  });
+  return res.status(200).json({ success: true, data });
+};
+
+export const createEnquiryDocumentRequestHandler = async (req, res) => {
+  const params = req.validatedParams || req.params;
+  const query = req.validatedQuery || req.query;
+  const data = await createDocumentRequestByAdmin({
+    id: params.id,
+    source: query.source || null,
+    payload: req.validatedBody || req.body,
+    actor: req.user,
+    requestContext: extractRequestAuditContext(req),
+  });
+  return res.status(201).json({
+    success: true,
+    message: "Document request added and customer notified.",
+    data,
+  });
+};
+
+export const reviewEnquiryDocumentRequestHandler = async (req, res) => {
+  const params = req.validatedParams || req.params;
+  const query = req.validatedQuery || req.query;
+  const data = await reviewDocumentRequestByAdmin({
+    id: params.id,
+    source: query.source || null,
+    requestId: params.requestId,
+    payload: req.validatedBody || req.body,
+    actor: req.user,
+    requestContext: extractRequestAuditContext(req),
+  });
+  return res.status(200).json({
+    success: true,
+    message: "Document review recorded.",
+    data,
+  });
+};
+
+export const getAdminEnquiryDocumentDownloadHandler = async (req, res) => {
+  const params = req.validatedParams || req.params;
+  const query = req.validatedQuery || req.query;
+  const data = await getAdminDocumentDownloadLink({
+    id: params.id,
+    source: query.source || null,
+    documentId: params.docId,
+    actor: req.user,
+    requestContext: extractRequestAuditContext(req),
+  });
+  return res.status(200).json({ success: true, data });
 };

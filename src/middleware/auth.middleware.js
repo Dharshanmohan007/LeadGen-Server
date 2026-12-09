@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import Customer from "../models/customer.model.js";
 import Session from "../models/session.model.js";
 import User from "../models/user.model.js";
 import {
@@ -7,6 +8,7 @@ import {
 } from "../modules/audit/audit.service.js";
 
 export const SESSION_COOKIE_NAME = "muktiva_session";
+export const CUSTOMER_SESSION_COOKIE_NAME = "muktiva_customer_session";
 
 export const hashSessionToken = (rawToken) =>
   crypto.createHash("sha256").update(String(rawToken)).digest("hex");
@@ -178,6 +180,101 @@ export const requireAuth = async (req, res, next) => {
 
     req.user = user;
     req.sessionId = session._id;
+    return next();
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * Verifies the customer-specific HttpOnly session cookie (`muktiva_customer_session`)
+ * established via mobile OTP authentication. Strictly isolated from admin `User`
+ * accounts so customers can only access their own enquiries and document requests.
+ */
+export const requireCustomerAuth = async (req, res, next) => {
+  const requestContext = extractRequestAuditContext(req);
+  try {
+    const cookies = parseCookies(req.headers?.cookie);
+    const rawToken = cookies[CUSTOMER_SESSION_COOKIE_NAME];
+
+    if (!rawToken) {
+      await recordAuditEvent({
+        eventType: "security.unauthorized_access",
+        category: "security",
+        actorRole: "anonymous",
+        action: "customer_unauthorized_access",
+        outcome: "failure",
+        requestContext,
+        metadata: { errorCode: "AUTH_REQUIRED", reason: "missing_customer_cookie" },
+      });
+      const authError = new Error(
+        "Please verify your mobile number via OTP to continue."
+      );
+      authError.statusCode = 401;
+      authError.errorCode = "AUTH_REQUIRED";
+      return next(authError);
+    }
+
+    const tokenHash = hashSessionToken(rawToken);
+    const session = await Session.findOne({ tokenHash });
+
+    if (!session || session.expiresAt <= new Date()) {
+      if (session) {
+        await Session.deleteOne({ _id: session._id });
+        await recordAuditEvent({
+          eventType: "auth.session_expired",
+          category: "auth",
+          actorUserId: session.customerId || null,
+          actorRole: "customer",
+          targetUserId: session.customerId || null,
+          action: "customer_session_expired",
+          outcome: "failure",
+          requestContext,
+          metadata: { errorCode: "SESSION_EXPIRED", reason: "expired" },
+        });
+      }
+      const expiredError = new Error(
+        "Your mobile verification session has expired. Please verify your mobile number again."
+      );
+      expiredError.statusCode = 401;
+      expiredError.errorCode = "SESSION_EXPIRED";
+      return next(expiredError);
+    }
+
+    if (session.role !== "customer" || !session.customerId) {
+      await Session.deleteOne({ _id: session._id });
+      const mismatchError = new Error(
+        "Session role mismatch detected. Please verify via OTP again."
+      );
+      mismatchError.statusCode = 401;
+      mismatchError.errorCode = "SESSION_ROLE_MISMATCH";
+      return next(mismatchError);
+    }
+
+    const customer = await Customer.findById(session.customerId).select(
+      "_id mobile mobileVerifiedAt name email city pincode status lastLoginAt createdAt"
+    );
+
+    if (!customer) {
+      await Session.deleteOne({ _id: session._id });
+      const missingErr = new Error("Customer profile no longer exists.");
+      missingErr.statusCode = 401;
+      missingErr.errorCode = "SESSION_INVALID";
+      return next(missingErr);
+    }
+
+    if (customer.status !== "active") {
+      await Session.deleteMany({ customerId: customer._id, role: "customer" });
+      const blockedErr = new Error(
+        "Access for this customer profile is currently restricted. Please contact support."
+      );
+      blockedErr.statusCode = 403;
+      blockedErr.errorCode = "ACCOUNT_INACTIVE";
+      return next(blockedErr);
+    }
+
+    req.customer = customer;
+    req.customerSessionId = session._id;
     return next();
   } catch (error) {
     return next(error);

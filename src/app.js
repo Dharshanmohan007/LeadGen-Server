@@ -4,6 +4,7 @@ import mongoose from "mongoose";
 import connectDB from "./config/db.js";
 import { validateEnv } from "./config/env.js";
 import authRoutes from "./modules/auth/auth.routes.js";
+import customerRoutes from "./modules/customer/customer.routes.js";
 import dsaRoutes from "./modules/dsa/dsa.routes.js";
 import enquiryRoutes from "./modules/enquiry/enquiry.routes.js";
 import superAdminRoutes from "./modules/super-admin/superAdmin.routes.js";
@@ -151,8 +152,11 @@ app.use("/api", ensureDatabaseConnection);
 // Authentication routes (DSA & Super Admin login, signup, reset, session)
 app.use("/api/auth", authRoutes);
 
-// Public customer enquiry submission routes
+// Public customer enquiry submission routes (legacy compatible)
 app.use("/api/enquiries", enquiryRoutes);
+
+// OTP-authenticated customer application, tracking, and document upload routes
+app.use("/api/customer", customerRoutes);
 
 // Protected DSA portal operations (dashboard, 3 enquiry modules, notifications, profile)
 app.use("/api/dsa", dsaRoutes);

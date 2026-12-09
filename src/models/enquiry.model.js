@@ -2,13 +2,36 @@ import mongoose from "mongoose";
 
 export const ENQUIRY_STATUS_VALUES = [
   "new",
+  "initial_review",
   "contacted",
   "in_progress",
   "follow_up_required",
   "qualified",
+  "documents_requested",
+  "documents_submitted",
+  "documents_under_review",
+  "reupload_required",
+  "documents_verified",
+  "referred_to_lender",
   "converted",
   "rejected",
   "closed",
+];
+
+export const PRODUCT_TYPE_VALUES = [
+  "Personal Loan",
+  "Loan Transfer",
+  "Debt Consolidation",
+  "Business Loan",
+  "Property Loan",
+];
+
+export const CIBIL_STATUS_VALUES = [
+  "CIBIL_INTEGRATION_NOT_CONFIGURED",
+  "NOT_REQUESTED",
+  "PENDING_CONSENT",
+  "PROVIDER_ERROR",
+  "REPORT_RETRIEVED",
 ];
 
 /**
@@ -110,6 +133,38 @@ const statusHistorySchema = new mongoose.Schema(
 
 const enquirySchema = new mongoose.Schema(
   {
+    // --- Verified Customer & Extended Profile Information ---
+    customerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Customer",
+      default: null,
+    },
+    mobileVerified: {
+      type: Boolean,
+      default: false,
+    },
+    mobileVerifiedAt: {
+      type: Date,
+      default: null,
+    },
+    email: {
+      type: String,
+      trim: true,
+      lowercase: true,
+      maxlength: 160,
+      default: "",
+    },
+    pincode: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    productType: {
+      type: String,
+      enum: PRODUCT_TYPE_VALUES,
+      default: "Personal Loan",
+    },
+
     // --- Customer Personal Information ---
     name: {
       type: String,
@@ -134,7 +189,7 @@ const enquirySchema = new mongoose.Schema(
     employment: {
       type: String,
       required: true,
-      enum: ["Salaried", "Self-employed"],
+      enum: ["Salaried", "Self-employed", "Business owner", "Other"],
     },
 
     // --- Employment & Income Information ---
@@ -150,9 +205,31 @@ const enquirySchema = new mongoose.Schema(
       minlength: 2,
       maxlength: 120,
     },
+    workLocation: {
+      type: String,
+      trim: true,
+      maxlength: 80,
+      default: "",
+    },
+    hasActiveCreditCards: {
+      type: String,
+      enum: ["Yes", "No", ""],
+      default: "",
+    },
+    existingLoanTypes: {
+      type: [String],
+      default: [],
+    },
+    existingLoanTypesSummary: {
+      type: String,
+      trim: true,
+      maxlength: 200,
+      default: "",
+    },
     experience: {
       type: String,
-      required: true,
+      trim: true,
+      default: "1–2 years",
       enum: [
         "Below 6 months",
         "6–12 months",
@@ -227,6 +304,42 @@ const enquirySchema = new mongoose.Schema(
       type: consentEvidenceSchema,
       required: true,
     },
+
+    // --- Separate CIBIL Bureau Consent & Masked PAN Metadata ---
+    bureauConsent: {
+      accepted: { type: Boolean, default: false },
+      acceptedAt: { type: Date, default: null },
+      policyVersion: { type: String, trim: true, default: "" },
+      purpose: { type: String, trim: true, default: "" },
+      recipient: { type: String, trim: true, default: "" },
+    },
+    panMasked: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    panProvided: {
+      type: Boolean,
+      default: false,
+    },
+    panStorageMode: {
+      type: String,
+      default: "masked_only_pending_approval",
+    },
+    cibilStatus: {
+      type: String,
+      enum: CIBIL_STATUS_VALUES,
+      default: "CIBIL_INTEGRATION_NOT_CONFIGURED",
+    },
+    cibilLastCheckedAt: {
+      type: Date,
+      default: null,
+    },
+    idempotencyKey: {
+      type: String,
+      trim: true,
+      default: undefined,
+    },
   },
   {
     // Automatically manage createdAt and updatedAt fields
@@ -234,6 +347,8 @@ const enquirySchema = new mongoose.Schema(
   }
 );
 
+enquirySchema.index({ customerId: 1, createdAt: -1 });
+enquirySchema.index({ idempotencyKey: 1 }, { unique: true, sparse: true });
 enquirySchema.index({ mobile: 1 });
 enquirySchema.index({ createdAt: -1 });
 enquirySchema.index({ isArchived: 1, status: 1, createdAt: -1 });
