@@ -27,6 +27,7 @@ const SOURCE_LABELS = {
   website: "Website Enquiry",
   cibil: "CIBIL Enquiry",
   bank_rejected: "Bank Rejected Enquiry",
+  manual: "Manual Enquiry",
 };
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

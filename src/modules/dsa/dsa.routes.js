@@ -10,6 +10,8 @@ import {
   validateQuery,
 } from "../../middleware/validate.middleware.js";
 import {
+  deleteDeletedEnquiryPermanently,
+  deleteEnquiryBySourceAndId,
   getDashboardRecentEnquiries,
   getDashboardStats,
   getEnquiryBySourceAndId,
@@ -18,14 +20,20 @@ import {
   getUnreadNotificationCount,
   listBankRejectedEnquiries,
   listCibilEnquiries,
+  listDeletedEnquiriesHandler,
+  listManualEnquiries,
   listWebsiteEnquiries,
   markAllNotificationsRead,
   markNotificationRead,
   patchEnquiryBySourceAndId,
   patchProfile,
+  postManualEnquiry,
+  postRecoverDeletedEnquiry,
 } from "./dsa.controller.js";
 import {
+  createManualEnquirySchema,
   dsaDashboardStatsQuerySchema,
+  dsaDeletedEnquiryListQuerySchema,
   dsaEnquiryDetailQuerySchema,
   dsaEnquiryIdParamSchema,
   dsaEnquiryListQuerySchema,
@@ -76,7 +84,7 @@ router.patch(
   markNotificationRead
 );
 
-// Three Independent Enquiry Sources
+// Enquiry Sources (Website, CIBIL, Bank Rejected, Manual, and Deleted)
 router.get(
   "/enquiries/website",
   validateQuery(dsaEnquiryListQuerySchema),
@@ -94,6 +102,12 @@ router.patch(
   validateQuery(dsaEnquiryDetailQuerySchema),
   validateBody(updateDsaEnquirySchema),
   patchEnquiryBySourceAndId("website")
+);
+router.delete(
+  "/enquiries/website/:id",
+  validateParams(dsaEnquiryIdParamSchema),
+  validateQuery(dsaEnquiryDetailQuerySchema),
+  deleteEnquiryBySourceAndId("website")
 );
 
 router.get(
@@ -114,6 +128,12 @@ router.patch(
   validateBody(updateDsaEnquirySchema),
   patchEnquiryBySourceAndId("cibil")
 );
+router.delete(
+  "/enquiries/cibil/:id",
+  validateParams(dsaEnquiryIdParamSchema),
+  validateQuery(dsaEnquiryDetailQuerySchema),
+  deleteEnquiryBySourceAndId("cibil")
+);
 
 router.get(
   "/enquiries/bank-rejected",
@@ -133,8 +153,65 @@ router.patch(
   validateBody(updateDsaEnquirySchema),
   patchEnquiryBySourceAndId("bank_rejected")
 );
+router.delete(
+  "/enquiries/bank-rejected/:id",
+  validateParams(dsaEnquiryIdParamSchema),
+  validateQuery(dsaEnquiryDetailQuerySchema),
+  deleteEnquiryBySourceAndId("bank_rejected")
+);
 
-// Unified Enquiry Details / Update lookup across sources
+router.get(
+  "/enquiries/manual",
+  validateQuery(dsaEnquiryListQuerySchema),
+  listManualEnquiries
+);
+router.post(
+  "/enquiries/manual",
+  validateBody(createManualEnquirySchema),
+  postManualEnquiry
+);
+router.get(
+  "/enquiries/manual/:id",
+  validateParams(dsaEnquiryIdParamSchema),
+  validateQuery(dsaEnquiryDetailQuerySchema),
+  getEnquiryBySourceAndId("manual")
+);
+router.patch(
+  "/enquiries/manual/:id",
+  validateParams(dsaEnquiryIdParamSchema),
+  validateQuery(dsaEnquiryDetailQuerySchema),
+  validateBody(updateDsaEnquirySchema),
+  patchEnquiryBySourceAndId("manual")
+);
+router.delete(
+  "/enquiries/manual/:id",
+  validateParams(dsaEnquiryIdParamSchema),
+  validateQuery(dsaEnquiryDetailQuerySchema),
+  deleteEnquiryBySourceAndId("manual")
+);
+
+router.get(
+  "/enquiries/deleted",
+  validateQuery(dsaDeletedEnquiryListQuerySchema),
+  listDeletedEnquiriesHandler
+);
+router.get(
+  "/enquiries/deleted/:id",
+  validateParams(dsaEnquiryIdParamSchema),
+  getEnquiryBySourceAndId("deleted")
+);
+router.post(
+  "/enquiries/deleted/:id/recover",
+  validateParams(dsaEnquiryIdParamSchema),
+  postRecoverDeletedEnquiry
+);
+router.delete(
+  "/enquiries/deleted/:id",
+  validateParams(dsaEnquiryIdParamSchema),
+  deleteDeletedEnquiryPermanently
+);
+
+// Unified Enquiry Details / Update / Soft-Delete lookup across active sources
 router.get(
   "/enquiries/:id",
   validateParams(dsaEnquiryIdParamSchema),
@@ -147,6 +224,12 @@ router.patch(
   validateQuery(dsaEnquiryDetailQuerySchema),
   validateBody(updateDsaEnquirySchema),
   patchEnquiryBySourceAndId(null)
+);
+router.delete(
+  "/enquiries/:id",
+  validateParams(dsaEnquiryIdParamSchema),
+  validateQuery(dsaEnquiryDetailQuerySchema),
+  deleteEnquiryBySourceAndId(null)
 );
 
 export default router;
