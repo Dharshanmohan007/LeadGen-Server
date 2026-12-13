@@ -5,12 +5,15 @@ import {
 } from "../../middleware/validate.middleware.js";
 import { ENQUIRY_STATUS_VALUES } from "../../models/enquiry.model.js";
 import {
+  createEnquirySchema,
   EMPLOYMENT_TYPES,
   LOAN_PURPOSE_OPTIONS,
   MAX_LOAN_AMOUNT,
   MIN_LOAN_AMOUNT,
   WORK_EXPERIENCE_OPTIONS,
 } from "../enquiry/enquiry.validator.js";
+
+export const createManualEnquirySchema = createEnquirySchema;
 
 const INDIAN_MOBILE_REGEX = /^[6-9]\d{9}$/;
 const REPEATED_DIGIT_REGEX = /^(\d)\1{9}$/;
@@ -133,7 +136,15 @@ export const updateDsaEnquirySchema = z
     message: "Please provide at least one field to update.",
   });
 
-const ENQUIRY_SOURCES = ["website", "cibil", "bank_rejected"];
+const ENQUIRY_SOURCES = ["website", "cibil", "bank_rejected", "manual"];
+const DETAIL_ENQUIRY_SOURCES = [
+  "",
+  "website",
+  "cibil",
+  "bank_rejected",
+  "manual",
+  "deleted",
+];
 const MAX_SAFE_QUERY_AMOUNT = 100_000_000;
 const ISO_DATE_PREFIX_REGEX = /^\d{4}-\d{2}-\d{2}/;
 
@@ -231,7 +242,7 @@ export const dsaNotificationsQuerySchema = z
       .default("all"),
     source: z
       .enum(["all", ...ENQUIRY_SOURCES], {
-        error: "source must be all, website, cibil, or bank_rejected.",
+        error: "source must be all, website, cibil, bank_rejected, or manual.",
       })
       .optional()
       .default("all"),
@@ -253,99 +264,125 @@ export const dsaNotificationsQuerySchema = z
 export const dsaEnquiryDetailQuerySchema = z
   .object({
     source: z
-      .enum(["", ...ENQUIRY_SOURCES], {
-        error: "source must be website, cibil, or bank_rejected.",
+      .enum(DETAIL_ENQUIRY_SOURCES, {
+        error: "source must be website, cibil, bank_rejected, manual, or deleted.",
       })
       .optional()
       .default(""),
   })
   .strict();
 
-export const dsaEnquiryListQuerySchema = z
-  .object({
-    search: z
-      .string({ error: "search must be a text string." })
-      .trim()
-      .max(100, "search cannot exceed 100 characters.")
-      .optional()
-      .default(""),
-    status: z
-      .enum(["all", ...ENQUIRY_STATUS_VALUES], {
-        error: "Invalid enquiry status filter.",
-      })
-      .optional()
-      .default("all"),
-    employment: z
-      .enum(["all", ...EMPLOYMENT_TYPES], {
-        error: "Invalid employment filter.",
-      })
-      .optional()
-      .default("all"),
-    city: z
-      .string({ error: "city must be a text string." })
-      .trim()
-      .max(80, "city filter cannot exceed 80 characters.")
-      .optional()
-      .default(""),
-    purpose: z
-      .enum(["all", ...LOAN_PURPOSE_OPTIONS], {
-        error: "Invalid loan purpose filter.",
-      })
-      .optional()
-      .default("all"),
-    minAmount: optionalQueryAmount("minAmount"),
-    maxAmount: optionalQueryAmount("maxAmount"),
-    dateFrom: optionalQueryDate("dateFrom"),
-    dateTo: optionalQueryDate("dateTo"),
-    archived: z
-      .enum(["false", "true", "all"], {
-        error: "archived must be false, true, or all.",
-      })
-      .optional()
-      .default("false"),
-    sortBy: z
-      .enum(["createdAt", "amount", "income", "name", "status"], {
-        error: "Invalid sortBy field.",
-      })
-      .optional()
-      .default("createdAt"),
-    sortOrder: z
-      .enum(["asc", "desc"], {
-        error: "sortOrder must be asc or desc.",
-      })
-      .optional()
-      .default("desc"),
-    page: boundedIntegerQuery({
-      field: "page",
-      min: 1,
-      max: 10000,
-      defaultValue: 1,
-    }),
-    limit: boundedIntegerQuery({
-      field: "limit",
-      min: 1,
-      max: 50,
-      defaultValue: 10,
-    }),
-  })
-  .strict()
-  .refine(
-    (data) =>
-      data.minAmount === undefined ||
-      data.maxAmount === undefined ||
-      data.minAmount <= data.maxAmount,
-    {
-      path: ["minAmount"],
-      message: "minAmount cannot exceed maxAmount.",
-    }
-  )
-  .refine(
-    (data) =>
-      !data.dateFrom ||
-      !data.dateTo ||
-      new Date(data.dateFrom).getTime() <= new Date(data.dateTo).getTime(),
-    {
-      path: ["dateFrom"],
-      message: "dateFrom cannot be later than dateTo.",
-    }
-  );
+const buildEnquiryListQuerySchema = ({
+  includeOriginalSource = false,
+  defaultArchived = "false",
+  sortFields = ["createdAt", "amount", "income", "name", "status"],
+  defaultSortBy = "createdAt",
+} = {}) =>
+  z
+    .object({
+      search: z
+        .string({ error: "search must be a text string." })
+        .trim()
+        .max(100, "search cannot exceed 100 characters.")
+        .optional()
+        .default(""),
+      status: z
+        .enum(["all", ...ENQUIRY_STATUS_VALUES], {
+          error: "Invalid enquiry status filter.",
+        })
+        .optional()
+        .default("all"),
+      employment: z
+        .enum(["all", ...EMPLOYMENT_TYPES], {
+          error: "Invalid employment filter.",
+        })
+        .optional()
+        .default("all"),
+      city: z
+        .string({ error: "city must be a text string." })
+        .trim()
+        .max(80, "city filter cannot exceed 80 characters.")
+        .optional()
+        .default(""),
+      purpose: z
+        .enum(["all", ...LOAN_PURPOSE_OPTIONS], {
+          error: "Invalid loan purpose filter.",
+        })
+        .optional()
+        .default("all"),
+      ...(includeOriginalSource
+        ? {
+            originalSource: z
+              .enum(["all", ...ENQUIRY_SOURCES], {
+                error:
+                  "originalSource must be all, website, cibil, bank_rejected, or manual.",
+              })
+              .optional()
+              .default("all"),
+          }
+        : {}),
+      minAmount: optionalQueryAmount("minAmount"),
+      maxAmount: optionalQueryAmount("maxAmount"),
+      dateFrom: optionalQueryDate("dateFrom"),
+      dateTo: optionalQueryDate("dateTo"),
+      archived: z
+        .enum(["false", "true", "all"], {
+          error: "archived must be false, true, or all.",
+        })
+        .optional()
+        .default(defaultArchived),
+      sortBy: z
+        .enum(sortFields, {
+          error: "Invalid sortBy field.",
+        })
+        .optional()
+        .default(defaultSortBy),
+      sortOrder: z
+        .enum(["asc", "desc"], {
+          error: "sortOrder must be asc or desc.",
+        })
+        .optional()
+        .default("desc"),
+      page: boundedIntegerQuery({
+        field: "page",
+        min: 1,
+        max: 10000,
+        defaultValue: 1,
+      }),
+      limit: boundedIntegerQuery({
+        field: "limit",
+        min: 1,
+        max: 50,
+        defaultValue: 10,
+      }),
+    })
+    .strict()
+    .refine(
+      (data) =>
+        data.minAmount === undefined ||
+        data.maxAmount === undefined ||
+        data.minAmount <= data.maxAmount,
+      {
+        path: ["minAmount"],
+        message: "minAmount cannot exceed maxAmount.",
+      }
+    )
+    .refine(
+      (data) =>
+        !data.dateFrom ||
+        !data.dateTo ||
+        new Date(data.dateFrom).getTime() <= new Date(data.dateTo).getTime(),
+      {
+        path: ["dateFrom"],
+        message: "dateFrom cannot be later than dateTo.",
+      }
+    );
+
+export const dsaEnquiryListQuerySchema = buildEnquiryListQuerySchema();
+
+export const dsaDeletedEnquiryListQuerySchema = buildEnquiryListQuerySchema({
+  includeOriginalSource: true,
+  defaultArchived: "all",
+  sortFields: ["deletedAt", "createdAt", "amount", "income", "name", "status"],
+  defaultSortBy: "deletedAt",
+});

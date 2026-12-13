@@ -39,7 +39,7 @@ export const CIBIL_STATUS_VALUES = [
  * Recording when consent was accepted, the policy version, purpose, and
  * recipient supports auditability and privacy compliance.
  */
-const consentEvidenceSchema = new mongoose.Schema(
+export const consentEvidenceSchema = new mongoose.Schema(
   {
     accepted: {
       type: Boolean,
@@ -72,7 +72,7 @@ const consentEvidenceSchema = new mongoose.Schema(
   { _id: false }
 );
 
-const noteSchema = new mongoose.Schema(
+export const noteSchema = new mongoose.Schema(
   {
     text: {
       type: String,
@@ -98,7 +98,7 @@ const noteSchema = new mongoose.Schema(
   { _id: true }
 );
 
-const statusHistorySchema = new mongoose.Schema(
+export const statusHistorySchema = new mongoose.Schema(
   {
     fromStatus: {
       type: String,

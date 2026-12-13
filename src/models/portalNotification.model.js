@@ -23,7 +23,7 @@ const portalNotificationSchema = new mongoose.Schema(
     },
     source: {
       type: String,
-      enum: ["website", "cibil", "bank_rejected"],
+      enum: ["website", "cibil", "bank_rejected", "manual"],
       required: true,
     },
     type: {

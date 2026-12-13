@@ -29,7 +29,10 @@ const BODYLESS_MUTATION_PATHS = new Set([
 ]);
 
 const NOTIFICATION_READ_PATH_REGEX = /^\/api\/dsa\/notifications\/[^/]+\/read$/;
-const CUSTOMER_DOC_COMPLETE_REGEX = /^\/api\/customer\/applications\/[^/]+\/documents\/[^/]+\/complete$/;
+const DSA_ENQUIRY_DELETE_PATH_REGEX =
+  /^\/api\/dsa\/enquiries\/(?:(?:website|cibil|bank-rejected|manual|deleted)\/)?[^/]+$/;
+const DSA_DELETED_RECOVER_PATH_REGEX =
+  /^\/api\/dsa\/enquiries\/deleted\/[^/]+\/recover$/;
 
 export const normalizeOrigin = (origin) =>
   typeof origin === "string" ? origin.trim().replace(/\/+$/, "") : "";
@@ -83,10 +86,11 @@ const extractOriginFromReferer = (refererHeader) => {
 const getCleanRequestPath = (req) =>
   String(req.originalUrl || req.url || "/").split("?")[0];
 
-const isBodylessMutationPath = (cleanPath) =>
+const isBodylessMutationPath = (cleanPath, method = "") =>
   BODYLESS_MUTATION_PATHS.has(cleanPath) ||
   NOTIFICATION_READ_PATH_REGEX.test(cleanPath) ||
-  CUSTOMER_DOC_COMPLETE_REGEX.test(cleanPath);
+  (method === "DELETE" && DSA_ENQUIRY_DELETE_PATH_REGEX.test(cleanPath)) ||
+  (method === "POST" && DSA_DELETED_RECOVER_PATH_REGEX.test(cleanPath));
 
 const isProtectedMutationPath = (cleanPath) =>
   cleanPath.startsWith("/api/dsa") ||
@@ -387,7 +391,7 @@ export const csrfAndContentTypeProtection = (req, res, next) => {
   const rawContentType = req.get?.("content-type");
   const hasBody = hasIncomingRequestBody(req);
   const allowEmptyBodyWithoutContentType =
-    isBodylessMutationPath(cleanPath) && !hasBody;
+    isBodylessMutationPath(cleanPath, method) && !hasBody;
 
   if (rawContentType !== undefined) {
     if (!req.is("application/json")) {

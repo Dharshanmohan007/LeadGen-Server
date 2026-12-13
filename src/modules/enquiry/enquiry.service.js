@@ -12,7 +12,7 @@ const MAX_REFERENCE_GENERATION_ATTEMPTS = 5;
  * Checks whether a Mongoose/MongoDB error is specifically a duplicate-key
  * collision on the `referenceId` unique index.
  */
-const isDuplicateReferenceError = (error) => {
+export const isDuplicateReferenceError = (error) => {
   if (!error || error.code !== 11000) return false;
   if (error.keyPattern && error.keyPattern.referenceId) return true;
   return String(error.message || "").includes("referenceId");
@@ -23,7 +23,7 @@ const isDuplicateReferenceError = (error) => {
  * Partner identity is read from environment config so no fictional lender
  * name is ever fabricated in database records.
  */
-const buildConsentEvidence = (acceptedAt) => {
+export const buildConsentEvidence = (acceptedAt, customPurpose) => {
   const configuredPartner = process.env.LENDING_PARTNER_NAME?.trim();
   const policyVersion =
     process.env.PRIVACY_POLICY_VERSION?.trim() ||
@@ -34,6 +34,7 @@ const buildConsentEvidence = (acceptedAt) => {
     acceptedAt,
     policyVersion,
     purpose:
+      customPurpose ||
       "Personal loan enquiry processing and authorized partner follow-up",
     recipient:
       configuredPartner ||

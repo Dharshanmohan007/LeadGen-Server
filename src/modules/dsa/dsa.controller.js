@@ -12,11 +12,16 @@ import {
   markPortalNotificationRead,
 } from "../notification/notification.service.js";
 import {
+  createManualEnquiryByDsa,
   getDsaDashboardStats,
   getDsaProfile,
   getEnquiryDetail,
   getRecentDsaEnquiries,
+  listDeletedEnquiries,
   listEnquiriesBySource,
+  permanentlyDeleteEnquiryByDsa,
+  recoverDeletedEnquiryByDsa,
+  softDeleteEnquiryByDsa,
   updateDsaProfile,
   updateEnquiryByDsa,
 } from "./dsa.service.js";
@@ -75,6 +80,71 @@ export const listBankRejectedEnquiries = async (req, res) => {
     query: req.validatedQuery || req.query,
   });
   return res.status(200).json({ success: true, data });
+};
+
+export const listManualEnquiries = async (req, res) => {
+  const data = await listEnquiriesBySource({
+    source: "manual",
+    query: req.validatedQuery || req.query,
+  });
+  return res.status(200).json({ success: true, data });
+};
+
+export const postManualEnquiry = async (req, res) => {
+  const enquiry = await createManualEnquiryByDsa({
+    payload: req.validatedBody || req.body,
+    actor: req.user,
+  });
+  return res.status(201).json({
+    success: true,
+    message: "Manual enquiry added successfully.",
+    data: { enquiry },
+  });
+};
+
+export const listDeletedEnquiriesHandler = async (req, res) => {
+  const data = await listDeletedEnquiries({
+    query: req.validatedQuery || req.query,
+  });
+  return res.status(200).json({ success: true, data });
+};
+
+export const deleteEnquiryBySourceAndId = (source) => async (req, res) => {
+  const params = req.validatedParams || req.params;
+  const query = req.validatedQuery || req.query;
+  const data = await softDeleteEnquiryByDsa({
+    id: params.id,
+    source: source || query.source,
+    actor: req.user,
+  });
+  return res.status(200).json({
+    success: true,
+    message: "Enquiry moved to Deleted Enquiries.",
+    data,
+  });
+};
+
+export const postRecoverDeletedEnquiry = async (req, res) => {
+  const params = req.validatedParams || req.params;
+  const data = await recoverDeletedEnquiryByDsa({
+    id: params.id,
+    actor: req.user,
+  });
+  return res.status(200).json({
+    success: true,
+    message: "Enquiry recovered successfully.",
+    data,
+  });
+};
+
+export const deleteDeletedEnquiryPermanently = async (req, res) => {
+  const params = req.validatedParams || req.params;
+  const data = await permanentlyDeleteEnquiryByDsa({ id: params.id });
+  return res.status(200).json({
+    success: true,
+    message: "Enquiry permanently deleted.",
+    data,
+  });
 };
 
 export const getEnquiryBySourceAndId = (source) => async (req, res) => {

@@ -5,11 +5,20 @@ import {
 } from "../../middleware/validate.middleware.js";
 import BankRejectedEnquiry from "../../models/bankRejectedEnquiry.model.js";
 import CibilEnquiry from "../../models/cibilEnquiry.model.js";
+import DeletedEnquiry, {
+  RECOVERABLE_ENQUIRY_SOURCES,
+} from "../../models/deletedEnquiry.model.js";
 import Enquiry, { ENQUIRY_STATUS_VALUES } from "../../models/enquiry.model.js";
+import ManualEnquiry from "../../models/manualEnquiry.model.js";
 import User from "../../models/user.model.js";
+import { generateReferenceId } from "../../utils/generateReference.js";
 import { recordAuditEvent } from "../audit/audit.service.js";
 import { sanitizeUserForClient } from "../auth/auth.service.js";
 import { notifyCustomerApplicationEvent } from "../customer/customerNotification.service.js";
+import {
+  buildConsentEvidence,
+  isDuplicateReferenceError,
+} from "../enquiry/enquiry.service.js";
 import {
   EMPLOYMENT_TYPES,
   LOAN_PURPOSE_OPTIONS,
@@ -19,9 +28,15 @@ const SOURCE_MODEL_MAP = {
   website: Enquiry,
   cibil: CibilEnquiry,
   bank_rejected: BankRejectedEnquiry,
+  manual: ManualEnquiry,
 };
 
-const SOURCE_ORDER = ["website", "cibil", "bank_rejected"];
+const SOURCE_ORDER = ["website", "cibil", "bank_rejected", "manual"];
+const MAX_REFERENCE_GENERATION_ATTEMPTS = 5;
+
+const canQueryModel = (Model, methodName) =>
+  mongoose.connection.readyState === 1 ||
+  Object.prototype.hasOwnProperty.call(Model, methodName);
 
 const ALLOWED_SORT_FIELDS = new Set([
   "createdAt",
@@ -202,9 +217,12 @@ export const getDsaDashboardStats = async (period = "daily") => {
     websiteCounts,
     cibilCounts,
     bankCounts,
+    manualCounts,
+    deletedEnquiries,
     websiteRecentForTrend,
     cibilRecentForTrend,
     bankRecentForTrend,
+    manualRecentForTrend,
   ] = await Promise.all([
     Enquiry.aggregate([
       { $match: activeFilter },
@@ -218,6 +236,15 @@ export const getDsaDashboardStats = async (period = "daily") => {
       { $match: activeFilter },
       { $group: { _id: "$status", count: { $sum: 1 } } },
     ]),
+    canQueryModel(ManualEnquiry, "aggregate")
+      ? ManualEnquiry.aggregate([
+          { $match: activeFilter },
+          { $group: { _id: "$status", count: { $sum: 1 } } },
+        ])
+      : Promise.resolve([]),
+    canQueryModel(DeletedEnquiry, "countDocuments")
+      ? DeletedEnquiry.countDocuments({})
+      : Promise.resolve(0),
     Enquiry.find({ ...activeFilter, createdAt: { $gte: earliestStart } })
       .select("createdAt")
       .lean(),
@@ -230,6 +257,11 @@ export const getDsaDashboardStats = async (period = "daily") => {
     })
       .select("createdAt")
       .lean(),
+    canQueryModel(ManualEnquiry, "find")
+      ? ManualEnquiry.find({ ...activeFilter, createdAt: { $gte: earliestStart } })
+          .select("createdAt")
+          .lean()
+      : Promise.resolve([]),
   ]);
 
   const statusTotals = {
@@ -264,8 +296,12 @@ export const getDsaDashboardStats = async (period = "daily") => {
   const websiteEnquiries = sumGroup(websiteCounts);
   const cibilEnquiries = sumGroup(cibilCounts);
   const bankRejectedEnquiries = sumGroup(bankCounts);
+  const manualEnquiries = sumGroup(manualCounts);
   const totalEnquiries =
-    websiteEnquiries + cibilEnquiries + bankRejectedEnquiries;
+    websiteEnquiries +
+    cibilEnquiries +
+    bankRejectedEnquiries +
+    manualEnquiries;
 
   const bucketMap = new Map(
     buckets.map((b) => [
@@ -276,6 +312,7 @@ export const getDsaDashboardStats = async (period = "daily") => {
         website: 0,
         cibil: 0,
         bankRejected: 0,
+        manual: 0,
         total: 0,
       },
     ])
@@ -295,6 +332,7 @@ export const getDsaDashboardStats = async (period = "daily") => {
   tallyTrend(websiteRecentForTrend, "website");
   tallyTrend(cibilRecentForTrend, "cibil");
   tallyTrend(bankRecentForTrend, "bankRejected");
+  tallyTrend(manualRecentForTrend, "manual");
 
   return {
     kpis: {
@@ -302,6 +340,8 @@ export const getDsaDashboardStats = async (period = "daily") => {
       websiteEnquiries,
       cibilEnquiries,
       bankRejectedEnquiries,
+      manualEnquiries,
+      deletedEnquiries,
       newEnquiries: statusTotals.new,
       convertedEnquiries: statusTotals.converted,
     },
@@ -313,6 +353,7 @@ export const getDsaDashboardStats = async (period = "daily") => {
         label: "Bank Rejected Enquiries",
         count: bankRejectedEnquiries,
       },
+      { source: "manual", label: "Manual Enquiries", count: manualEnquiries },
     ],
     statusOverview: [
       { status: "new", label: "New", count: statusTotals.new },
@@ -360,7 +401,7 @@ export const getRecentDsaEnquiries = async (limit = 8) => {
   const safeLimit = Math.min(Math.max(Number(limit) || 8, 1), 25);
   const activeFilter = { isArchived: { $ne: true } };
 
-  const [websiteDocs, cibilDocs, bankDocs] = await Promise.all([
+  const [websiteDocs, cibilDocs, bankDocs, manualDocs] = await Promise.all([
     Enquiry.find(activeFilter)
       .sort({ createdAt: -1 })
       .limit(safeLimit)
@@ -376,33 +417,42 @@ export const getRecentDsaEnquiries = async (limit = 8) => {
       .limit(safeLimit)
       .select("_id referenceId name mobile amount status createdAt")
       .lean(),
+    canQueryModel(ManualEnquiry, "find")
+      ? ManualEnquiry.find(activeFilter)
+          .sort({ createdAt: -1 })
+          .limit(safeLimit)
+          .select("_id referenceId name mobile amount status createdAt")
+          .lean()
+      : Promise.resolve([]),
   ]);
 
   const combined = [
     ...websiteDocs.map((d) => ({ ...d, source: "website" })),
     ...cibilDocs.map((d) => ({ ...d, source: "cibil" })),
     ...bankDocs.map((d) => ({ ...d, source: "bank_rejected" })),
+    ...manualDocs.map((d) => ({ ...d, source: "manual" })),
   ];
 
   combined.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   return combined.slice(0, safeLimit);
 };
 
-export const listEnquiriesBySource = async ({ source, query = {} }) => {
-  const Model = SOURCE_MODEL_MAP[source];
-  if (!Model) {
-    const err = new Error("Unsupported enquiry source.");
-    err.statusCode = 400;
-    throw err;
-  }
-
+const buildEnquiryFilter = ({ source, query = {}, isDeleted = false }) => {
   const filter = {};
+  const andConditions = [];
 
-  // Archived filter (active only by default)
-  if (query.archived === "true") {
-    filter.isArchived = true;
-  } else if (query.archived !== "all") {
-    filter.isArchived = { $ne: true };
+  if (!isDeleted) {
+    if (query.archived === "true") {
+      filter.isArchived = true;
+    } else if (query.archived !== "all") {
+      filter.isArchived = { $ne: true };
+    }
+  } else if (
+    typeof query.originalSource === "string" &&
+    query.originalSource !== "all" &&
+    RECOVERABLE_ENQUIRY_SOURCES.includes(query.originalSource)
+  ) {
+    filter.originalSource = query.originalSource;
   }
 
   if (
@@ -453,35 +503,66 @@ export const listEnquiriesBySource = async ({ source, query = {} }) => {
     (typeof query.dateFrom === "string" && query.dateFrom) ||
     (typeof query.dateTo === "string" && query.dateTo)
   ) {
-    filter.createdAt = {};
+    const dateRange = {};
     if (typeof query.dateFrom === "string" && query.dateFrom) {
       const fromDate = new Date(query.dateFrom);
       if (!Number.isNaN(fromDate.getTime())) {
-        filter.createdAt.$gte = fromDate;
+        dateRange.$gte = fromDate;
       }
     }
     if (typeof query.dateTo === "string" && query.dateTo) {
       const toDate = new Date(query.dateTo);
       if (!Number.isNaN(toDate.getTime())) {
         toDate.setUTCHours(23, 59, 59, 999);
-        filter.createdAt.$lte = toDate;
+        dateRange.$lte = toDate;
       }
     }
-    if (Object.keys(filter.createdAt).length === 0) {
-      delete filter.createdAt;
+    if (Object.keys(dateRange).length > 0) {
+      if (isDeleted) {
+        andConditions.push({
+          $or: [
+            { originalCreatedAt: dateRange },
+            { originalCreatedAt: null, createdAt: dateRange },
+          ],
+        });
+      } else {
+        filter.createdAt = dateRange;
+      }
     }
   }
 
   if (typeof query.search === "string" && query.search.trim()) {
     const pattern = new RegExp(escapeRegex(query.search.trim().slice(0, 100)), "i");
-    filter.$or = [
+    const searchOr = [
       { referenceId: pattern },
       { name: pattern },
       { mobile: pattern },
       { city: pattern },
-      ...(source === "bank_rejected" ? [{ bankName: pattern }] : []),
+      ...(source === "bank_rejected" || isDeleted ? [{ bankName: pattern }] : []),
     ];
+    if (andConditions.length > 0 || filter.$or) {
+      andConditions.push({ $or: searchOr });
+    } else {
+      filter.$or = searchOr;
+    }
   }
+
+  if (andConditions.length > 0) {
+    filter.$and = andConditions;
+  }
+
+  return filter;
+};
+
+export const listEnquiriesBySource = async ({ source, query = {} }) => {
+  const Model = SOURCE_MODEL_MAP[source];
+  if (!Model) {
+    const err = new Error("Unsupported enquiry source.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const filter = buildEnquiryFilter({ source, query, isDeleted: false });
 
   const sortField = ALLOWED_SORT_FIELDS.has(query.sortBy)
     ? query.sortBy
@@ -535,6 +616,154 @@ export const listEnquiriesBySource = async ({ source, query = {} }) => {
   };
 };
 
+export const listDeletedEnquiries = async ({ query = {} }) => {
+  const filter = buildEnquiryFilter({
+    source: "deleted",
+    query,
+    isDeleted: true,
+  });
+
+  const requestedSort =
+    query.sortBy === "deletedAt" || ALLOWED_SORT_FIELDS.has(query.sortBy)
+      ? query.sortBy
+      : "deletedAt";
+  const sortField =
+    requestedSort === "createdAt" ? "originalCreatedAt" : requestedSort;
+  const sortDirection = query.sortOrder === "asc" ? 1 : -1;
+
+  const parsedLimit = Number(query.limit);
+  const limit = Number.isInteger(parsedLimit)
+    ? Math.min(Math.max(parsedLimit, 1), 50)
+    : 10;
+  const parsedPage = Number(query.page);
+  const page = Number.isInteger(parsedPage)
+    ? Math.min(Math.max(parsedPage, 1), 10000)
+    : 1;
+  const skip = (page - 1) * limit;
+
+  const [
+    items,
+    total,
+    totalDeleted,
+    websiteCount,
+    cibilCount,
+    bankRejectedCount,
+    manualCount,
+  ] = await Promise.all([
+    DeletedEnquiry.find(filter)
+      .sort({ [sortField]: sortDirection })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+    DeletedEnquiry.countDocuments(filter),
+    DeletedEnquiry.countDocuments({}),
+    DeletedEnquiry.countDocuments({ originalSource: "website" }),
+    DeletedEnquiry.countDocuments({ originalSource: "cibil" }),
+    DeletedEnquiry.countDocuments({ originalSource: "bank_rejected" }),
+    DeletedEnquiry.countDocuments({ originalSource: "manual" }),
+  ]);
+
+  return {
+    source: "deleted",
+    items: items.map((doc) => ({ ...doc, source: "deleted" })),
+    summary: {
+      totalDeleted,
+      websiteCount,
+      cibilCount,
+      bankRejectedCount,
+      manualCount,
+    },
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.max(Math.ceil(total / limit), 1),
+    },
+  };
+};
+
+export const createManualEnquiryByDsa = async ({ payload, actor }) => {
+  if (payload?.consent !== true) {
+    const consentError = new Error(
+      "Customer enquiry consent must be confirmed before saving."
+    );
+    consentError.statusCode = 400;
+    throw consentError;
+  }
+
+  const allowlistedFields = {
+    name: payload.name,
+    mobile: payload.mobile,
+    city: payload.city,
+    employment: payload.employment,
+    income: payload.income,
+    company: payload.company,
+    experience: payload.experience,
+    amount: payload.amount,
+    emi: payload.emi,
+    purpose: payload.purpose,
+  };
+
+  const consentEvidence = buildConsentEvidence(
+    new Date(),
+    "Manual personal loan enquiry entered by authorized DSA partner"
+  );
+
+  for (
+    let attempt = 1;
+    attempt <= MAX_REFERENCE_GENERATION_ATTEMPTS;
+    attempt += 1
+  ) {
+    const referenceId = generateReferenceId();
+    try {
+      const saved = await ManualEnquiry.create({
+        ...allowlistedFields,
+        referenceId,
+        source: "manual",
+        status: "new",
+        createdBy: actor._id || actor.id,
+        createdByName: actor.name || "",
+        consent: consentEvidence,
+      });
+
+      const plain = saved.toObject ? saved.toObject() : { ...saved };
+      return {
+        ...plain,
+        source: "manual",
+      };
+    } catch (error) {
+      if (
+        isDuplicateReferenceError(error) &&
+        attempt < MAX_REFERENCE_GENERATION_ATTEMPTS
+      ) {
+        continue;
+      }
+
+      if (isDuplicateReferenceError(error)) {
+        const collisionError = new Error(
+          "Unable to allocate a unique enquiry reference ID. Please try again."
+        );
+        collisionError.statusCode = 500;
+        throw collisionError;
+      }
+
+      throw error;
+    }
+  }
+};
+
+const resolveDeletedEnquiryDocument = async (id) => {
+  if (!isEnquiryIdentifier(id)) {
+    const invalidIdErr = new Error("Invalid enquiry identifier format.");
+    invalidIdErr.statusCode = 400;
+    invalidIdErr.errorCode = "INVALID_ID";
+    throw invalidIdErr;
+  }
+  const isObjectId = isStrictObjectId(id);
+  const query = isObjectId ? { _id: id } : { referenceId: id };
+  return DeletedEnquiry.findOne(query);
+};
+
 const resolveEnquiryDocument = async ({ id, source }) => {
   if (!isEnquiryIdentifier(id)) {
     const invalidIdErr = new Error("Invalid enquiry identifier format.");
@@ -549,6 +778,9 @@ const resolveEnquiryDocument = async ({ id, source }) => {
 
   for (const candidateSource of candidates) {
     const Model = SOURCE_MODEL_MAP[candidateSource];
+    if (!canQueryModel(Model, "findOne")) {
+      continue;
+    }
     const query = isObjectId ? { _id: id } : { referenceId: id };
     const doc = await Model.findOne(query);
     if (doc) {
@@ -562,16 +794,45 @@ const resolveEnquiryDocument = async ({ id, source }) => {
 };
 
 export const getEnquiryDetail = async ({ id, source }) => {
-  const { doc, source: resolvedSource } = await resolveEnquiryDocument({
-    id,
-    source,
-  });
+  if (source === "deleted") {
+    const deletedDoc = await resolveDeletedEnquiryDocument(id);
+    if (!deletedDoc) {
+      const err = new Error("Deleted enquiry record not found.");
+      err.statusCode = 404;
+      throw err;
+    }
+    const plain = deletedDoc.toObject ? deletedDoc.toObject() : { ...deletedDoc };
+    return {
+      ...plain,
+      source: "deleted",
+    };
+  }
 
-  const plain = doc.toObject();
-  return {
-    ...plain,
-    source: resolvedSource,
-  };
+  try {
+    const { doc, source: resolvedSource } = await resolveEnquiryDocument({
+      id,
+      source,
+    });
+    const plain = doc.toObject ? doc.toObject() : { ...doc };
+    return {
+      ...plain,
+      source: resolvedSource,
+    };
+  } catch (err) {
+    if (!source && err.statusCode === 404 && canQueryModel(DeletedEnquiry, "findOne")) {
+      const deletedFallback = await resolveDeletedEnquiryDocument(id);
+      if (deletedFallback) {
+        const plain = deletedFallback.toObject
+          ? deletedFallback.toObject()
+          : { ...deletedFallback };
+        return {
+          ...plain,
+          source: "deleted",
+        };
+      }
+    }
+    throw err;
+  }
 };
 
 export const updateEnquiryByDsa = async ({ id, source, payload, actor }) => {
@@ -652,5 +913,191 @@ export const updateEnquiryByDsa = async ({ id, source, payload, actor }) => {
   return {
     ...doc.toObject(),
     source: resolvedSource,
+  };
+};
+
+export const softDeleteEnquiryByDsa = async ({ id, source, actor }) => {
+  const { doc, source: resolvedSource, Model } = await resolveEnquiryDocument({
+    id,
+    source,
+  });
+
+  const plain = doc.toObject ? doc.toObject() : { ...doc };
+  delete plain.__v;
+
+  const deletedSnapshot = {
+    _id: plain._id,
+    originalId: plain._id,
+    originalSource: resolvedSource,
+    source: "deleted",
+    referenceId: plain.referenceId,
+    name: plain.name,
+    mobile: plain.mobile,
+    city: plain.city ?? "",
+    employment: plain.employment ?? "",
+    income: plain.income ?? null,
+    company: plain.company ?? "",
+    experience: plain.experience ?? "",
+    amount: plain.amount,
+    emi: plain.emi ?? null,
+    purpose: plain.purpose ?? "",
+    cibilScore: plain.cibilScore ?? null,
+    bureauStatus: plain.bureauStatus ?? "",
+    bankName: plain.bankName ?? "",
+    rejectionReason: plain.rejectionReason ?? "",
+    enquiryDate: plain.enquiryDate ?? null,
+    consent: plain.consent ?? null,
+    createdBy: plain.createdBy ?? null,
+    createdByName: plain.createdByName ?? "",
+    status: plain.status || "new",
+    isArchived: Boolean(plain.isArchived),
+    archivedAt: plain.archivedAt ?? null,
+    notes: Array.isArray(plain.notes) ? plain.notes : [],
+    statusHistory: Array.isArray(plain.statusHistory) ? plain.statusHistory : [],
+    originalCreatedAt: plain.createdAt ?? null,
+    originalUpdatedAt: plain.updatedAt ?? null,
+    deletedAt: new Date(),
+    deletedBy: actor?._id || actor?.id || null,
+    deletedByName: actor?.name || "",
+  };
+
+  let createdDeleted;
+  try {
+    createdDeleted = await DeletedEnquiry.create(deletedSnapshot);
+  } catch (err) {
+    if (err?.code === 11000) {
+      const conflictError = new Error("Enquiry has already been moved to Deleted Enquiries.");
+      conflictError.statusCode = 409;
+      throw conflictError;
+    }
+    throw err;
+  }
+
+  try {
+    await Model.deleteOne({ _id: plain._id });
+  } catch (err) {
+    await DeletedEnquiry.deleteOne({ _id: createdDeleted._id }).catch(() => {});
+    throw err;
+  }
+
+  const deletedPlain = createdDeleted.toObject
+    ? createdDeleted.toObject()
+    : { ...createdDeleted };
+
+  return {
+    deletedEnquiry: {
+      ...deletedPlain,
+      source: "deleted",
+    },
+  };
+};
+
+export const recoverDeletedEnquiryByDsa = async ({ id, actor }) => {
+  const deletedDoc = await resolveDeletedEnquiryDocument(id);
+  if (!deletedDoc) {
+    const err = new Error("Deleted enquiry record not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const plain = deletedDoc.toObject ? deletedDoc.toObject() : { ...deletedDoc };
+  const targetSource = plain.originalSource;
+  const TargetModel = SOURCE_MODEL_MAP[targetSource];
+
+  if (!TargetModel) {
+    const err = new Error("Original enquiry source is unsupported.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const baseRestored = {
+    _id: plain.originalId || plain._id,
+    referenceId: plain.referenceId,
+    source: targetSource,
+    name: plain.name,
+    mobile: plain.mobile,
+    city: plain.city ?? "",
+    employment: plain.employment ?? "",
+    income: plain.income ?? null,
+    company: plain.company ?? "",
+    experience: plain.experience ?? "",
+    amount: plain.amount,
+    emi: plain.emi ?? null,
+    purpose: plain.purpose ?? "",
+    status: plain.status || "new",
+    isArchived: Boolean(plain.isArchived),
+    archivedAt: plain.archivedAt ?? null,
+    notes: Array.isArray(plain.notes) ? plain.notes : [],
+    statusHistory: Array.isArray(plain.statusHistory) ? plain.statusHistory : [],
+    createdAt: plain.originalCreatedAt || plain.createdAt || new Date(),
+  };
+
+  if (targetSource === "website") {
+    baseRestored.consent =
+      plain.consent || buildConsentEvidence(baseRestored.createdAt);
+  } else if (targetSource === "manual") {
+    baseRestored.consent =
+      plain.consent ||
+      buildConsentEvidence(
+        baseRestored.createdAt,
+        "Manual personal loan enquiry entered by authorized DSA partner"
+      );
+    baseRestored.createdBy = plain.createdBy || actor?._id || actor?.id;
+    baseRestored.createdByName = plain.createdByName || actor?.name || "";
+  } else if (targetSource === "cibil") {
+    baseRestored.cibilScore = plain.cibilScore ?? null;
+    baseRestored.bureauStatus = plain.bureauStatus ?? "";
+  } else if (targetSource === "bank_rejected") {
+    baseRestored.bankName = plain.bankName ?? "";
+    baseRestored.rejectionReason = plain.rejectionReason ?? "";
+    baseRestored.enquiryDate = plain.enquiryDate ?? null;
+  }
+
+  let restored;
+  try {
+    restored = await TargetModel.create(baseRestored);
+  } catch (err) {
+    if (err?.code === 11000) {
+      const conflictError = new Error(
+        "An enquiry with this reference ID already exists in the destination table."
+      );
+      conflictError.statusCode = 409;
+      throw conflictError;
+    }
+    throw err;
+  }
+
+  try {
+    await DeletedEnquiry.deleteOne({ _id: plain._id });
+  } catch (err) {
+    await TargetModel.deleteOne({ _id: restored._id }).catch(() => {});
+    throw err;
+  }
+
+  const restoredPlain = restored.toObject ? restored.toObject() : { ...restored };
+  return {
+    enquiry: {
+      ...restoredPlain,
+      source: targetSource,
+    },
+    recoveredTo: targetSource,
+  };
+};
+
+export const permanentlyDeleteEnquiryByDsa = async ({ id }) => {
+  const deletedDoc = await resolveDeletedEnquiryDocument(id);
+  if (!deletedDoc) {
+    const err = new Error("Deleted enquiry record not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const plain = deletedDoc.toObject ? deletedDoc.toObject() : { ...deletedDoc };
+  await DeletedEnquiry.deleteOne({ _id: plain._id });
+
+  return {
+    deletedId: plain._id,
+    referenceId: plain.referenceId,
+    originalSource: plain.originalSource,
   };
 };
