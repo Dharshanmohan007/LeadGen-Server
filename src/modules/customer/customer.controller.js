@@ -62,7 +62,10 @@ export const sendOtp = async (req, res) => {
 
   return res.status(200).json({
     success: true,
-    message: "Verification OTP sent to your mobile number.",
+    message:
+      data?.deliveryMode === "local_dev"
+        ? "Development OTP generated. Check your local backend terminal."
+        : "Verification OTP sent to your mobile number.",
     data,
   });
 };

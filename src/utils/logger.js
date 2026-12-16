@@ -2,8 +2,11 @@ import pino from "pino";
 
 const VALID_LOG_LEVELS = new Set(["error", "warn", "info", "debug", "silent"]);
 
-export const isProductionRuntime = () =>
-  process.env.NODE_ENV === "production" || process.env.VERCEL === "1";
+export const isProductionRuntime = (env = process.env) =>
+  env?.NODE_ENV === "production" ||
+  env?.VERCEL === "1" ||
+  env?.VERCEL_ENV === "production" ||
+  env?.VERCEL_ENV === "preview";
 
 export const resolveLogLevel = () => {
   const configured = process.env.LOG_LEVEL?.trim().toLowerCase();

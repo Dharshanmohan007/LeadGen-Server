@@ -164,6 +164,9 @@ const errorHandler = (err, req, res, next) => {
     success: false,
     message: safeClientMessage,
     errorCode,
+    ...(err.retryAfterSeconds !== undefined && {
+      retryAfterSeconds: err.retryAfterSeconds,
+    }),
     ...(errors && errors.length > 0 && { errors }),
     ...(!isProd &&
       process.env.NODE_ENV === "development" &&
