@@ -108,7 +108,7 @@ export const RATE_LIMIT_POLICIES = Object.freeze({
   otpSend: {
     identifier: "customer-otp-send",
     windowMs: FIFTEEN_MINUTES_MS,
-    limit: 6,
+    limit: 30,
     keyType: "ip",
     message:
       "Too many OTP requests from this IP address. Please wait 15 minutes before requesting another code.",
@@ -116,7 +116,7 @@ export const RATE_LIMIT_POLICIES = Object.freeze({
   otpVerify: {
     identifier: "customer-otp-verify",
     windowMs: FIFTEEN_MINUTES_MS,
-    limit: 15,
+    limit: 60,
     keyType: "ip",
     message:
       "Too many OTP verification attempts from this IP address. Please wait 15 minutes and try again.",

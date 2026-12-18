@@ -56,7 +56,7 @@ const otpVerificationSchema = new mongoose.Schema(
     },
     provider: {
       type: String,
-      enum: ["none", "webhook", "local_dev", "development_stub"],
+      enum: ["none", "webhook", "local_dev", "development_stub", "demo_bypass"],
       default: "none",
     },
   },

@@ -24,6 +24,7 @@ const { default: Session } = await import("../src/models/session.model.js");
 const { default: AuditLog } = await import("../src/models/auditLog.model.js");
 const {
   getOtpProviderConfigStatus,
+  isDemoOtpBypassEnabled,
   isLocalDevelopmentOnly,
   maskMobileLast4,
   setSmsSenderForTest,
@@ -196,6 +197,9 @@ describe("MUKTIVA — Local Development OTP Delivery & Production Guardrails", (
       "ENVIRONMENT",
       "OTP_PROVIDER",
       "OTP_DEV_MODE",
+      "OTP_DEMO_MODE",
+      "OTP_DEMO_ALLOW_ANY_OTP",
+      "OTP_STRICT_SMS",
       "OTP_SMS_WEBHOOK_URL",
       "OTP_SMS_API_KEY",
     ]) {
@@ -241,11 +245,15 @@ describe("MUKTIVA — Local Development OTP Delivery & Production Guardrails", (
 
   const withLocalDevEnv = async (fn) => {
     const prevNodeEnv = process.env.NODE_ENV;
+    const prevDemoMode = process.env.OTP_DEMO_MODE;
     process.env.NODE_ENV = "development";
+    process.env.OTP_DEMO_MODE = "false";
     try {
       return await fn();
     } finally {
       process.env.NODE_ENV = prevNodeEnv;
+      if (prevDemoMode === undefined) delete process.env.OTP_DEMO_MODE;
+      else process.env.OTP_DEMO_MODE = prevDemoMode;
     }
   };
 
@@ -316,16 +324,17 @@ describe("MUKTIVA — Local Development OTP Delivery & Production Guardrails", (
       false
     );
 
-    // Runtime HTTP blocking in production and Vercel Preview (even with query/body tampering)
+    // Runtime HTTP blocking in production and Vercel Preview when strict/non-demo (even with query/body tampering)
     for (const envPatch of [
-      { NODE_ENV: "production" },
-      { NODE_ENV: "development", VERCEL: "1", VERCEL_ENV: "preview" },
-      { NODE_ENV: "development", VERCEL_ENV: "preview" },
+      { NODE_ENV: "production", OTP_DEMO_MODE: "false" },
+      { NODE_ENV: "development", VERCEL: "1", VERCEL_ENV: "preview", OTP_DEMO_MODE: "false" },
+      { NODE_ENV: "development", VERCEL_ENV: "preview", OTP_DEMO_MODE: "false" },
     ]) {
       const prev = {
         NODE_ENV: process.env.NODE_ENV,
         VERCEL: process.env.VERCEL,
         VERCEL_ENV: process.env.VERCEL_ENV,
+        OTP_DEMO_MODE: process.env.OTP_DEMO_MODE,
       };
       try {
         Object.assign(process.env, envPatch);
@@ -354,6 +363,8 @@ describe("MUKTIVA — Local Development OTP Delivery & Production Guardrails", (
         else process.env.VERCEL = prev.VERCEL;
         if (prev.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
         else process.env.VERCEL_ENV = prev.VERCEL_ENV;
+        if (prev.OTP_DEMO_MODE === undefined) delete process.env.OTP_DEMO_MODE;
+        else process.env.OTP_DEMO_MODE = prev.OTP_DEMO_MODE;
       }
     }
   });
@@ -496,5 +507,102 @@ describe("MUKTIVA — Local Development OTP Delivery & Production Guardrails", (
       assert.equal(expiredVerify.status, 400);
       assert.equal(expiredVerify.json.errorCode, "OTP_EXPIRED");
     });
+  });
+
+  it("4. in client-demo live & local mode hides dev OTP prompts, allows any 6-digit OTP after send, issues session cookie, and enforces format/expiry/single-use", async () => {
+    assert.equal(isDemoOtpBypassEnabled({ NODE_ENV: "production", VERCEL: "1" }), true);
+    assert.equal(isDemoOtpBypassEnabled({ NODE_ENV: "development" }), true);
+    assert.equal(isDemoOtpBypassEnabled({ NODE_ENV: "production", OTP_DEMO_MODE: "false" }), false);
+    assert.equal(isDemoOtpBypassEnabled({ NODE_ENV: "production", OTP_STRICT_SMS: "true" }), false);
+
+    for (const envPatch of [
+      { NODE_ENV: "production", VERCEL: "1" },
+      { NODE_ENV: "development" },
+    ]) {
+      const prevNodeEnv = process.env.NODE_ENV;
+      const prevVercel = process.env.VERCEL;
+      store.otps.length = 0;
+      store.customers.length = 0;
+      store.sessions.length = 0;
+      capturedLogs.length = 0;
+      try {
+        process.env.NODE_ENV = envPatch.NODE_ENV;
+        if (envPatch.VERCEL) process.env.VERCEL = envPatch.VERCEL;
+        else delete process.env.VERCEL;
+
+        const origin = envPatch.VERCEL
+          ? "https://lead-generation-clinet.vercel.app"
+          : "http://localhost:5173";
+
+        // Cannot verify without sending an active challenge first
+        const verifyWithoutSend = await reqJson("/api/customer/auth/otp/verify", {
+          origin,
+          body: { mobile: "9876543220", otp: "123456", purpose: "enquiry_verification" },
+        });
+        assert.equal(verifyWithoutSend.status, 400);
+        assert.equal(verifyWithoutSend.json.errorCode, "OTP_EXPIRED");
+
+        // Sending OTP returns normal client-ready response and emits zero dev logs
+        const sendRes = await reqJson("/api/customer/auth/otp/send", {
+          origin,
+          body: { mobile: "9876543220", purpose: "enquiry_verification" },
+        });
+        assert.equal(sendRes.status, 200);
+        assert.equal(sendRes.json.message, "Verification OTP sent to your mobile number.");
+        assert.equal(sendRes.json.data.deliveryMode, "sms_provider");
+        assert.equal(sendRes.json.data.otp, undefined);
+        assert.equal(store.otps[0].provider, "demo_bypass");
+        assert.equal(
+          capturedLogs.some((l) => l.msg.includes("[DEV OTP]")),
+          false
+        );
+
+        // Non-6-digit OTP still rejected cleanly
+        const shortOtpRes = await reqJson("/api/customer/auth/otp/verify", {
+          origin,
+          body: { mobile: "9876543220", otp: "12345", purpose: "enquiry_verification" },
+        });
+        assert.equal(shortOtpRes.status, 400);
+
+        // Any valid 6-digit OTP accepted and issues customer HttpOnly session
+        const verifyOk = await reqJson("/api/customer/auth/otp/verify", {
+          origin,
+          body: { mobile: "9876543220", otp: "482913", purpose: "enquiry_verification" },
+        });
+        assert.equal(verifyOk.status, 200);
+        assert.equal(verifyOk.json.data.customer.mobile, "9876543220");
+        assert.ok(verifyOk.headers.get("set-cookie")?.includes("muktiva_customer_session="));
+
+        // Single-use enforced: replaying cannot verify twice
+        const replayRes = await reqJson("/api/customer/auth/otp/verify", {
+          origin,
+          body: { mobile: "9876543220", otp: "482913", purpose: "enquiry_verification" },
+        });
+        assert.equal(replayRes.status, 400);
+
+        // Restarting demo immediately on same mobile invalidates prior active challenge cleanly without cooldown block
+        const sendAgain1 = await reqJson("/api/customer/auth/otp/send", {
+          origin,
+          body: { mobile: "9876543221", purpose: "customer_login" },
+        });
+        assert.equal(sendAgain1.status, 200);
+        const sendAgain2 = await reqJson("/api/customer/auth/otp/send", {
+          origin,
+          body: { mobile: "9876543221", purpose: "customer_login" },
+        });
+        assert.equal(sendAgain2.status, 200);
+        assert.ok(store.otps[store.otps.length - 2].invalidatedAt instanceof Date);
+
+        const verifyAny6 = await reqJson("/api/customer/auth/otp/verify", {
+          origin,
+          body: { mobile: "9876543221", otp: "999999", purpose: "customer_login" },
+        });
+        assert.equal(verifyAny6.status, 200);
+      } finally {
+        process.env.NODE_ENV = prevNodeEnv;
+        if (prevVercel === undefined) delete process.env.VERCEL;
+        else process.env.VERCEL = prevVercel;
+      }
+    }
   });
 });

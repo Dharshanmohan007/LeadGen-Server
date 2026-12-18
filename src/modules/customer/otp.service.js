@@ -106,6 +106,45 @@ export const isLocalDevelopmentOnly = (env = process.env) => {
   return true;
 };
 
+/**
+ * Temporary client-demo OTP mode: active in live/local runtime when no external
+ * SMS provider is configured yet, unless explicitly disabled via OTP_DEMO_MODE=false
+ * or OTP_STRICT_SMS=true (or inside NODE_ENV=test unless opted in).
+ * Hides OTP validation behind active 5-minute single-use challenges while requiring
+ * a 6-digit numeric entry and issuing a real MongoDB-backed customer session.
+ */
+export const isDemoOtpBypassEnabled = (env = process.env) => {
+  if (!env || typeof env !== "object") {
+    return false;
+  }
+
+  const nodeEnv = String(env.NODE_ENV ?? "").trim();
+  if (!nodeEnv) {
+    return false;
+  }
+
+  const strictFlag = String(env.OTP_STRICT_SMS ?? "").trim().toLowerCase();
+  if (strictFlag === "true") {
+    return false;
+  }
+
+  const demoFlag = String(
+    env.OTP_DEMO_MODE ?? env.OTP_DEMO_ALLOW_ANY_OTP ?? ""
+  )
+    .trim()
+    .toLowerCase();
+
+  if (nodeEnv === "test") {
+    return demoFlag === "true";
+  }
+
+  if (demoFlag === "false" || demoFlag === "0") {
+    return false;
+  }
+
+  return nodeEnv === "development" || nodeEnv === "production";
+};
+
 const hasNativeMongoConnection = () => Boolean(mongoose.connection?.db);
 
 const getOtpHmacSecret = () =>
@@ -146,6 +185,7 @@ export const getOtpProviderConfigStatus = (env = process.env) => {
       configured: true,
       provider: "webhook",
       isLocalDev: false,
+      isDemoBypass: false,
       isDevMode: false,
     };
   }
@@ -159,12 +199,37 @@ export const getOtpProviderConfigStatus = (env = process.env) => {
       configured: true,
       provider: "webhook",
       isLocalDev: false,
+      isDemoBypass: false,
       isDevMode: false,
     };
   }
 
   // Keep real external SMS provider names (e.g. fast2sms/firebase/webhook without creds)
-  // failing closed instead of silently degrading to local terminal output.
+  // failing closed instead of silently degrading.
+  if (
+    provider !== "none" &&
+    provider !== "local_dev" &&
+    provider !== "demo_bypass"
+  ) {
+    return {
+      configured: false,
+      provider: "none",
+      isLocalDev: false,
+      isDemoBypass: false,
+      isDevMode: false,
+    };
+  }
+
+  if (isDemoOtpBypassEnabled(env)) {
+    return {
+      configured: true,
+      provider: "demo_bypass",
+      isLocalDev: false,
+      isDemoBypass: true,
+      isDevMode: false,
+    };
+  }
+
   const allowLocalDev =
     (provider === "none" || provider === "local_dev") &&
     isLocalDevelopmentOnly(env);
@@ -173,6 +238,7 @@ export const getOtpProviderConfigStatus = (env = process.env) => {
     configured: allowLocalDev,
     provider: allowLocalDev ? "local_dev" : "none",
     isLocalDev: allowLocalDev,
+    isDemoBypass: false,
     isDevMode: allowLocalDev,
   };
 };
@@ -199,6 +265,11 @@ const dispatchOtpViaConfiguredProvider = async ({
     configErr.errorCode = "OTP_PROVIDER_NOT_CONFIGURED";
     configErr.expose = true;
     throw configErr;
+  }
+
+  if (cfg.isDemoBypass) {
+    // Temporary client-demo flow: zero OTP values logged or exposed anywhere.
+    return { delivered: true, provider: "demo_bypass" };
   }
 
   if (cfg.isLocalDev) {
@@ -315,31 +386,33 @@ export const sendCustomerOtp = async ({
 
     let resendCount = 0;
     if (latestActive) {
-      const msSinceLast =
-        now.getTime() - new Date(latestActive.lastSentAt).getTime();
-      if (msSinceLast < OTP_RESEND_COOLDOWN_MS) {
-        const waitSeconds = Math.ceil(
-          (OTP_RESEND_COOLDOWN_MS - msSinceLast) / 1000
-        );
-        const cooldownErr = new Error(
-          `Please wait ${waitSeconds} seconds before requesting another OTP.`
-        );
-        cooldownErr.statusCode = 429;
-        cooldownErr.errorCode = "OTP_RESEND_COOLDOWN";
-        cooldownErr.retryAfterSeconds = waitSeconds;
-        cooldownErr.expose = true;
-        throw cooldownErr;
-      }
+      if (!cfg.isDemoBypass) {
+        const msSinceLast =
+          now.getTime() - new Date(latestActive.lastSentAt).getTime();
+        if (msSinceLast < OTP_RESEND_COOLDOWN_MS) {
+          const waitSeconds = Math.ceil(
+            (OTP_RESEND_COOLDOWN_MS - msSinceLast) / 1000
+          );
+          const cooldownErr = new Error(
+            `Please wait ${waitSeconds} seconds before requesting another OTP.`
+          );
+          cooldownErr.statusCode = 429;
+          cooldownErr.errorCode = "OTP_RESEND_COOLDOWN";
+          cooldownErr.retryAfterSeconds = waitSeconds;
+          cooldownErr.expose = true;
+          throw cooldownErr;
+        }
 
-      resendCount = Number(latestActive.resendCount || 0) + 1;
-      if (resendCount > MAX_OTP_RESENDS) {
-        const resendLimitErr = new Error(
-          "Maximum OTP resend limit reached for this verification window. Please try again after 5 minutes."
-        );
-        resendLimitErr.statusCode = 429;
-        resendLimitErr.errorCode = "OTP_RESEND_LIMIT";
-        resendLimitErr.expose = true;
-        throw resendLimitErr;
+        resendCount = Number(latestActive.resendCount || 0) + 1;
+        if (resendCount > MAX_OTP_RESENDS) {
+          const resendLimitErr = new Error(
+            "Maximum OTP resend limit reached for this verification window. Please try again after 5 minutes."
+          );
+          resendLimitErr.statusCode = 429;
+          resendLimitErr.errorCode = "OTP_RESEND_LIMIT";
+          resendLimitErr.expose = true;
+          throw resendLimitErr;
+        }
       }
 
       latestActive.invalidatedAt = now;
@@ -410,7 +483,9 @@ export const sendCustomerOtp = async ({
     return {
       mobileMasked: maskMobileNumber(mobile),
       expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
-      resendCooldownSeconds: Math.floor(OTP_RESEND_COOLDOWN_MS / 1000),
+      resendCooldownSeconds: cfg.isDemoBypass
+        ? 10
+        : Math.floor(OTP_RESEND_COOLDOWN_MS / 1000),
       remainingResends: Math.max(MAX_OTP_RESENDS - resendCount, 0),
       deliveryMode: cfg.isLocalDev ? "local_dev" : "sms_provider",
     };
@@ -475,11 +550,11 @@ export const verifyCustomerOtp = async ({
       throw lockErr;
     }
 
-    const isValid = verifyOtpHashSafe(
-      normalizedOtp,
-      challenge.otpSalt,
-      challenge.otpHash
-    );
+    const allowDemoAny6Digit =
+      challenge.provider === "demo_bypass" && isDemoOtpBypassEnabled(process.env);
+    const isValid =
+      allowDemoAny6Digit ||
+      verifyOtpHashSafe(normalizedOtp, challenge.otpSalt, challenge.otpHash);
     if (!isValid) {
       challenge.attempts += 1;
       if (challenge.attempts >= MAX_OTP_ATTEMPTS) {
